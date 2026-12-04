@@ -74,32 +74,42 @@ git push origin v0.1.0
 
 ## 二、配置自动发布（一次性）
 
-### 1. 生成 npm Token
+用 **npm Trusted Publishing（OIDC）**：不放任何长期 Token 到仓库，发布凭据由 GitHub 的 OIDC 临时换取，
+provenance 也会自动生成。
 
-npmjs.com → Access Tokens → **Granular Access Token**：
+### 1. 在 npm 上建立信任连接
 
-| 项 | 值 |
+npmjs.com → 你的包 `dsh-cloud-recover` → Settings → **Trusted Publisher** → Publish a package：
+
+| 字段 | 填什么 |
 |---|---|
-| 名称 | `dsh-cloud-recover-ci` |
-| 过期 | 1 年（到期前记得换） |
-| Packages and scopes | Read and write，**只勾 `dsh-cloud-recover`** |
-| Organizations | 不勾 |
-| 2FA | 勾 "Bypass 2FA"（CI 无法交互输入 OTP） |
+| Publisher | **GitHub Actions** |
+| Label | 随意，例如 `dsh-cloud-recover OIDC` |
+| Organization or user | `MCviseron` |
+| Repository | `dsh-cloud-recover` |
+| Workflow filename | **`publish.yml`**（只写文件名，必须是仓库里 `.github/workflows/` 下真实存在的那个） |
+| Environment name | **留空**（除非你在 GitHub 里另建了 Environment，且 workflow 里声明 `environment:`） |
+| Allowed actions | 勾 **Allow npm publish**（需要改 dist-tag 的话再勾 Allow npm dist-tag） |
 
-复制 Token（只显示一次）。
+⚠️ 这张表一旦保存**不能再改**：填错只能删掉重建。特别注意 workflow 文件名与实际文件必须完全一致（是 `publish.yml`，不是 `publish.yaml`）。
 
-### 2. 写进 GitHub Secrets
+### 2. 不需要配任何 Secret
 
-仓库 → Settings → Secrets and variables → Actions → New repository secret：
+`publish.yml` 里已经声明：
 
-- Name: `NPM_TOKEN`
-- Value: 上一步的 Token
+- `permissions.id-token: write` —— OIDC 换 npm 凭据用；
+- **不**设 `registry-url` —— 它会在 `.npmrc` 写一行空的 `_authToken`，反而干扰 OIDC；registry 由仓库内的 `.npmrc` 固定为官方源；
+- 发布前先 `npm install -g npm@^11.5.1` —— Trusted Publishing 需要 npm CLI ≥ 11.5.1，而 node 22 自带 10.x。
 
-### 3. 打开 workflow 需要的权限
+### 3.（可选）加一层人工闸门
 
-仓库 → Settings → Actions → General → Workflow permissions：选 **Read and write permissions**。
+如果想在发布前手动点一下批准：GitHub 仓库 → Settings → Environments → 新建 `npm-publish`（可加 required reviewers），
+然后在这个 Trusted Publisher 的 **Environment name** 里填 `npm-publish`，并在 `publish.yml` 的 job 上加一行 `environment: npm-publish`。两处必须同时改。
 
-`publish.yml` 里已声明 `id-token: write`（npm provenance 用），这一步不需要额外配置。
+### 备选：仍想用 Token
+
+把上面的 Trusted Publisher 删掉（或不用它），改用 Granular Access Token（Packages 只勾 `dsh-cloud-recover`、勾 Bypass 2FA）存进 `NPM_TOKEN` Secret，
+并在 `publish.yml` 的 publish 步骤加回 `env: NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}`、`setup-node` 加回 `registry-url`。
 
 ---
 

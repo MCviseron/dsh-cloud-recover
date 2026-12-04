@@ -1,4 +1,5 @@
-# 打 tag 即发布：v* 触发 → 校验 → 跑测试 → 若该版本尚未发布则 npm publish（带 provenance）
+# 打 tag 即发布：v* 触发 → 校验 → 跑测试 → 若该版本尚未发布则 npm publish
+# 认证走 npm Trusted Publishing（OIDC），不需要 NPM_TOKEN；provenance 由 OIDC 自动生成。
 # 版本已存在时跳过而不是失败：手工首发后补打 tag、或 tag 重推都应该是绿的。
 name: publish
 
@@ -14,7 +15,7 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write          # npm provenance 需要
+  id-token: write          # Trusted Publishing / provenance 必需
 
 jobs:
   publish:
@@ -26,15 +27,12 @@ jobs:
       # 版本来自 package.json 的 packageManager，不要在这里再写 version（会冲突报错）
       - uses: pnpm/action-setup@v4
 
+      # 不设 registry-url：它会往 .npmrc 写一行 _authToken=${NODE_AUTH_TOKEN}，
+      # 空 token 会干扰 OIDC。registry 已由仓库内的 .npmrc 固定为官方源。
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
           cache: pnpm
-
-      - name: Refuse to publish a private package
-        run: |
-          node -e "if (require('./package.json').private) { console.error('::error::package.json 里 private:true，不能发布'); process.exit(1) }"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -77,21 +75,25 @@ jobs:
             echo "$name@$ver 尚未发布，继续。"
           fi
 
-      - name: Guard NPM_TOKEN present
+      # Trusted Publishing 需要 npm >= 11.5.1；node 22 自带的是 10.x
+      - name: Upgrade npm for trusted publishing
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
+
+      - name: Check OIDC context
         if: steps.published.outputs.exists == 'false'
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error title=缺少 NPM_TOKEN::仓库 Settings → Secrets → Actions 里加 NPM_TOKEN（Granular Token，勾 Bypass 2FA）"
+          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+            echo "OIDC token endpoint 可用"
+          else
+            echo "::error title=缺少 OIDC 上下文::workflow 需要 permissions.id-token: write"
             exit 1
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      - name: Publish to npm
+      - name: Publish to npm (trusted publishing, no token)
         if: steps.published.outputs.exists == 'false'
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Summary
         run: |
@@ -99,10 +101,6 @@ jobs:
             echo "### 发布结果"
             echo ""
             echo "- tag: `${{ github.ref_name }}`"
-            echo "- 版本是否已在 npm: `${{ steps.published.outputs.exists }}`"
-            if [ "${{ steps.published.outputs.exists }}" = "true" ]; then
-              echo "- 动作: 已存在，跳过发布"
-            else
-              echo "- 动作: 已执行 npm publish --provenance"
-            fi
+            echo "- 版本已存在于 npm: `${{ steps.published.outputs.exists }}`"
+            echo "- 认证方式: Trusted Publishing (OIDC)"
           } >> "$GITHUB_STEP_SUMMARY"
