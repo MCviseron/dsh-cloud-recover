@@ -123,7 +123,8 @@ npmjs.com → 你的包 `dsh-cloud-recover` → Settings → **Trusted Publisher
 两个关键设计：
 
 1. **已发布的版本不会让 CI 变红。** 先用 `npm view <name>@<version>` 查重：已存在就输出一条 notice 并跳过发布（退出码 0）。因此"手工首发了 0.1.0，之后再补打 `v0.1.0` tag"是正常的，不会出红叉。
-2. **缺 `NPM_TOKEN` 会明确报错而不是静默失败**：真要发布时才检查 Secret，缺了就以 `::error title=缺少 NPM_TOKEN::…` 失败，并提示去 Settings → Secrets 配置。
+2. **认证用 OIDC，不依赖任何 Secret**：真要发布前会检查 `ACTIONS_ID_TOKEN_REQUEST_URL` 是否存在（缺了就说明 `permissions.id-token: write` 没生效），然后由 npm CLI 用 OIDC 换取短期发布凭据。
+3. **失败了怎么查**：Actions → 对应 run → 展开失败的 step；跳过了发布会有一条 `::notice title=跳过发布::` 的标注。
 
 ## 四、日常发版（自动）
 
