@@ -102,12 +102,15 @@ jobs:
         run: |
           name="$(node -p "require('./package.json').name")"
           ver="$(node -p "require('./package.json').version")"
-          for i in 1 2 3 4 5 6; do
+          # registry 传播有延迟：实测 0.1.2 约 2 分钟后才对 npm view 可见，
+          # 所以窗口给到 24 × 15 秒（6 分钟），不要用几十秒去判"没成功"。
+          for i in $(seq 1 24); do
             if npm view "$name@$ver" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
-              echo "::notice title=发布成功::$name@$ver 已在 registry 上"
+              echo "::notice title=发布成功::$name@$ver 已在 registry 上（第 $i 次探测）"
               exit 0
             fi
-            echo "等待 registry 可见（第 $i 次）"; sleep 5
+            echo "等待 registry 传播（第 $i/24 次，每 15 秒）"
+            sleep 15
           done
           echo "::error title=版本没有真正发布::npm publish 返回成功但 $name@$ver 不在 registry 上。"
           echo "多半是 npm 的 Trusted Publisher 没勾 Allow npm publish（只允许 stage 时会静默暂存）。"
