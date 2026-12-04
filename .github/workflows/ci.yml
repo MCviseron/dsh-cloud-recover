@@ -27,9 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 版本来自 package.json 的 packageManager，不要在这里再写 version（会冲突报错）
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       - uses: actions/setup-node@v4
         with:
