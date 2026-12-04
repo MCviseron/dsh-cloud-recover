@@ -95,6 +95,25 @@ jobs:
         if: steps.published.outputs.exists == 'false'
         run: npm publish --provenance --access public
 
+      # 信任连接只允许 stage 时，npm publish 会被"暂存"并返回成功 —— 版本其实没进 registry。
+      # 这一步把那种静默成功变成明确失败。
+      - name: Verify the version really landed on npm
+        if: steps.published.outputs.exists == 'false'
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          ver="$(node -p "require('./package.json').version")"
+          for i in 1 2 3 4 5 6; do
+            if npm view "$name@$ver" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "::notice title=发布成功::$name@$ver 已在 registry 上"
+              exit 0
+            fi
+            echo "等待 registry 可见（第 $i 次）"; sleep 5
+          done
+          echo "::error title=版本没有真正发布::npm publish 返回成功但 $name@$ver 不在 registry 上。"
+          echo "多半是 npm 的 Trusted Publisher 没勾 Allow npm publish（只允许 stage 时会静默暂存）。"
+          echo "去 npmjs.com → 该包 → Settings → Trusted Publisher 勾上 Allow npm publish，再重跑本工作流。"
+          exit 1
+
       - name: Summary
         run: |
           {

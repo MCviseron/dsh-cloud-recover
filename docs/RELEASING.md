@@ -89,9 +89,13 @@ npmjs.com → 你的包 `dsh-cloud-recover` → Settings → **Trusted Publisher
 | Repository | `dsh-cloud-recover` |
 | Workflow filename | **`publish.yml`**（只写文件名，必须是仓库里 `.github/workflows/` 下真实存在的那个） |
 | Environment name | **留空**（除非你在 GitHub 里另建了 Environment，且 workflow 里声明 `environment:`） |
-| Allowed actions | 勾 **Allow npm publish**（需要改 dist-tag 的话再勾 Allow npm dist-tag） |
+| Allowed actions | **必须勾 Allow npm publish**（只勾 dist-tag 不够；需要改 dist-tag 再勾 Allow npm dist-tag） |
 
-⚠️ 这张表一旦保存**不能再改**：填错只能删掉重建。特别注意 workflow 文件名与实际文件必须完全一致（是 `publish.yml`，不是 `publish.yaml`）。
+⚠️ 这张表一旦保存**不能再改**：填错只能删掉重建。特别注意两点：
+
+1. workflow 文件名与实际文件必须完全一致（是 `publish.yml`，不是 `publish.yaml`）；
+2. **两个复选框的坑**：npm 写明 `npm stage publish is always allowed`，其它动作要单独勾。**不勾 `Allow npm publish` 时，CI 里的 `npm publish` 会被静默"暂存"——步骤是绿的，但版本没有进 registry**，需要在本地用 `npm stage approve` 带 2FA 批准（比直接发布麻烦得多）。
+   工作流末尾有一道 `Verify the version really landed on npm` 检查，正是为了让这种静默成功变成明确失败。
 
 ### 2. 不需要配任何 Secret
 
