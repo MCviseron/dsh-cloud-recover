@@ -257,9 +257,13 @@ exports.apply = function (ctx) {
 ## 7. 硬约束
 
 - 控制 API 只监听 `127.0.0.1`；不得对外暴露。
+- `apply` 分三段：**① 预下载并校验全部 blob（不写 dshHome）→ ② 落 pre-restore 快照 → ③ 纯本地回填**；
+  下载阶段失败必须报错且不触碰 dshHome。
 - 任何 `apply` 恢复前必须先落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重），
   其结果 id 回给调用方；并把 manifest 的 `files[].p` 限制在 `dshHome` 之内（拒绝 `..` 与绝对路径）。
 - `apply` 只覆盖快照里出现的路径，**不删除**当前多余文件。
-- 上传必须跳过远端已存在 blob（SFTP stat），保证增量。
+- 上传必须跳过远端已存在 blob，保证增量；写入必须是原子的（先 `.part` 再 `rename`），
+  否则中断会留下被截断但"名字存在"的 blob。
+- 每次远端调用都必须有超时（普通 120 秒 / 传输 30 分钟）；任务 15 分钟无进展视为死亡。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
 - 不读取、不依赖任何其它插件的内部状态；不修改参考实现 `D:/Program/QQ-Bot-Class/dsh-bot/plugin`。

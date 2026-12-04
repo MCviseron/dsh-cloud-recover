@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { sanitise } from '../lib/config.js'
 import { sha256Buffer } from '../lib/crypto.js'
 import { Engine } from '../lib/engine.js'
+import { restoreSnapshot } from '../lib/restore.js'
 
 function buildHome() {
   const root = mkdtempSync(join(tmpdir(), 'dcr-home-'))
@@ -192,6 +193,111 @@ test('emergency guard reports a sudden loss and stays silent when disabled', () 
     assert.ok(state.reasons.length >= 2, 'sessions and profile both reported: ' + JSON.stringify(state.reasons))
     assert.equal(state.baselineId, 'snap-20260101-000000')
     assert.equal(engine.guardTick(), null, 'rate limited for 30 minutes')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('restore writes nothing into ~/.dsh when the network dies during prefetch', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    const manifest = engine.store.readManifest(snap.snapshot.id)
+
+    // 清掉本地 blob 并换成一个"下载必然失败"的远端：模拟校验到 7% 时断网
+    rmSync(join(fixture.dataDir, 'local', 'store'), { recursive: true, force: true })
+    engine.store.ensure()
+    const victim = join(fixture.home, 'storages', 'schedule.json')
+    const before = readFileSync(victim, 'utf8')
+    const fakeTransport = {
+      configured: true,
+      async connect() {},
+      async download() {
+        throw new Error('模拟断网')
+      },
+      snapshotPath: (id) => '/fake/snapshots/' + id + '.json',
+      async readFile() {
+        return JSON.stringify(manifest)
+      },
+      bucketIndex: async () => new Set(),
+      blobExists: async () => false,
+      blobPath: (sha) => '/fake/' + sha,
+      close() {},
+    }
+
+    await assert.rejects(
+      () => restoreSnapshot({
+        paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' },
+        config,
+        store: engine.store,
+        transport: fakeTransport,
+        id: manifest.id,
+        where: 'cloud',
+        mode: 'apply',
+        passphrase: '',
+        log: () => {},
+      }),
+      /未改动|下载/,
+      '下载阶段失败必须抛出，而不是继续回填',
+    )
+    assert.equal(readFileSync(victim, 'utf8'), before, '~/.dsh 里的文件不得被改动')
+    assert.equal(engine.store.listManifests().filter((m) => m.kind === 'pre-restore').length, 0, '失败时不该留下 pre-restore 快照')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('restore needs no network once every blob is local', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    rmSync(join(fixture.home, 'storages', 'schedule.json'))
+    const explodingTransport = {
+      configured: true,
+      async connect() {
+        throw new Error('本地已有全部 blob，不应联网')
+      },
+      async download() {
+        throw new Error('不应联网')
+      },
+      bucketIndex: async () => {
+        throw new Error('不应联网')
+      },
+      blobPath: (sha) => '/fake/' + sha,
+      close() {},
+    }
+    const result = await restoreSnapshot({
+      paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' },
+      config,
+      store: engine.store,
+      transport: explodingTransport,
+      id: snap.snapshot.id,
+      where: 'local',
+      mode: 'apply',
+      passphrase: '',
+      log: () => {},
+    })
+    assert.equal(result.failedCount, 0)
+    assert.ok(existsSync(join(fixture.home, 'storages', 'schedule.json')), '文件回来了')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a job stuck with no progress is reaped so the slot frees up', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.job = { type: 'backup', state: 'running', startedAt: Date.now() - 3600000, updatedAt: Date.now() - 3600000, percent: 7 }
+    const reaped = engine.reapStaleJob()
+    assert.ok(reaped, '超时任务应被判失败')
+    assert.equal(reaped.state, 'failed')
+    assert.match(reaped.error, /超时/)
+    assert.ok(engine.startJob('backup', async () => ({ snapshot: { id: 'snap-again' } })), '任务槽应已释放')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }
