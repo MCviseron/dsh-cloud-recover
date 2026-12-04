@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.6] — 2026-12-05
+
+**0.1.4 与 0.1.5 在 DSH 里加载失败，本版修复。** 如果你装过这两版，插件会显示为不可用（控制 API 不监听、侧栏读不到数据），请升级到 0.1.6 并重启 DSH。
+
+### Fixed
+
+- **插件入口一调用就抛 `ReferenceError: version is not defined`**（0.1.4 引入）：0.1.4 把硬编码的 `export const version = '0.1.0'` 改成了 `export { PLUGIN_VERSION as version } from './engine.js'`，但 `apply()` 里仍有一句 `engine.version = version` —— 再导出**不会**在当前模块作用域建立绑定。
+  - 表现：DSH 里该插件 `fiberPhase=failed`、诊断信息 `version is not defined`；控制 API 不监听；侧栏显示"后端不可达"，版本号退化成客户端里硬编码的 `0.1.0` 兜底值（看起来像"版本没改"）。
+  - 修法：`import { Engine, PLUGIN_VERSION } from './engine.js'` + `export const version = PLUGIN_VERSION`，并删掉重复的 `engine.version = version`（Engine 构造里已从 `package.json` 取值）。
+- **客户端版本号兜底值写死 0.1.0**：`status.plugin.version` 缺失时会显示 `v0.1.0`，容易误导。现在显示 `—`。
+
+### Added
+
+- **`test/entry.test.mjs`：真的调用一次 `apply()` 并请求 `/status`**。这类"能 import、能过 `node --check`、能过单测，但 DSH 真调用时才炸"的错误，以前没有任何一层能拦住；现在 CI 每次都会执行它（校验导出的 `version` 与 `package.json` 一致、`/status` 能应答、`cache`/`guard` 字段存在）。测试总数 24 → 25。
 ## [0.1.5] — 2026-12-05
 
 「校验下载的那几百 MB 到底什么时候释放」——现在有明确答案：闲置一段时间后自动回收，而且关机错过的会在启动时补扫。
@@ -126,6 +140,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.6]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.2...v0.1.3
