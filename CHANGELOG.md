@@ -5,6 +5,27 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.3] — 2026-12-05
+
+把 0.1.2 之后列出的四项待办做完：恢复前两道闸门、上传后大小校验、任务可中止。配置与快照格式不变。
+
+### Added
+
+- **闸门一 · 活跃会话**：`apply` 写盘前检查最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件；命中则返回 **409 `ACTIVE_SESSIONS`**，必须带 `acknowledgeActiveSessions: true` 才继续。侧栏在恢复区给出「仍要继续（我知道）」按钮，CLI 用 `--acknowledge-active`。
+  意义：DSH 还在把会话写回磁盘时恢复，恢复出来的内容会被立刻覆盖——这种失败很隐蔽，所以默认拦截。
+- **闸门二 · 磁盘空间预检**：按清单算出**尚未在本地**的 blob 总字节（同一哈希只算一次），与数据目录所在卷的可用空间比较并留 64 MB 余量；不够返回 **507 `ENOSPC_PREFLIGHT`**，报错写明「还需要下载 X MB，只剩 Y MB」。
+- **上传后比对远端大小**：原子 `rename` 之后再 `stat` 远端，与本地字节数不一致就删除远端文件并报错——防「rename 成功但字节没到齐」。
+- **任务可中止**：`POST /job/cancel` 把运行中的任务标为 `cancelled` 并断开连接，让在途 I/O 立刻失败；没有运行中任务时返回 400。侧栏概览的进度行右侧新增「中止任务」（带确认），`cancelled` 状态显示为「已中止」且进度归零。
+
+### Changed
+
+- 活跃会话窗口成为配置项 `restoreActiveWindowMinutes`（默认 10，范围 1–1440），不再只能改代码。
+- `Job.state` 枚举新增 `cancelled`；`POST /restore` 请求体新增可选 `acknowledgeActiveSessions`。
+
+### 回归
+
+- 测试从 17 增至 20：活跃会话拦截、磁盘空间预检、任务中止后任务槽释放。
+- `docs/CONTRACT.md`、`docs/RESTORE.md`、`docs/FAQ.md`、README（中英）同步三段式流程、两道闸门、错误码与 CLI 参数。
 ## [0.1.2] — 2026-12-04
 
 一组针对"网络在错误时刻断掉"的加固。全部改动都在 Host 半边，配置与快照格式不变，已存快照可直接恢复。
@@ -70,6 +91,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MCviseron/dsh-cloud-recover/releases/tag/v0.1.0

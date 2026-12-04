@@ -85,9 +85,11 @@ const HELP = `dsh-cloud-recover — ~/.dsh 快照备份与恢复（DSH 未启动
   list                         列出本地与云端快照（默认命令）
   backup [--no-upload]         立刻做一份快照，默认按配置上传云端
   verify --id <快照>           从云端下载、解密并逐 blob 校验（等同侧栏"下载校验"）
-  restore --id <快照> [--apply] [--yes]
+  restore --id <快照> [--apply] [--yes] [--acknowledge-active]
                                默认 dry-run；--apply 会覆盖当前 DSH 状态，
-                               必须同时给 --yes 才会执行
+                               必须同时给 --yes 才会执行。
+                               若有会话在最近 N 分钟内仍在写入，服务端会拒绝（409），
+                               确认要覆盖时加 --acknowledge-active
   materialize --id <快照> [--out <file.tar.gz>]
                                把快照重组成可直接解开的 tar.gz
   logs [--lines 200]           打印插件日志尾部
@@ -153,7 +155,13 @@ async function main() {
       process.exitCode = 2
       return
     }
-    engine.startRestore({ id: flags.id, where: flags.where ?? 'cloud', mode: apply ? 'apply' : 'dry-run', confirm: apply ? 'RESTORE' : '' })
+    engine.startRestore({
+      id: flags.id,
+      where: flags.where ?? 'cloud',
+      mode: apply ? 'apply' : 'dry-run',
+      confirm: apply ? 'RESTORE' : '',
+      acknowledgeActiveSessions: flags['acknowledge-active'] === true,
+    })
     const result = await waitJob(engine, true)
     console.log(JSON.stringify(result, null, 2))
     if (apply) console.log('\n回填完成，请完全退出并重启 DSH。')
@@ -195,5 +203,6 @@ function waitJob(engine, verbose = false) {
 
 main().catch((error) => {
   console.error('失败：' + error.message)
+  if (error.code === 'ACTIVE_SESSIONS') console.error('提示：确认要覆盖时加 --acknowledge-active')
   process.exitCode = 1
 })

@@ -12,7 +12,8 @@ import { execFileSync } from 'node:child_process'
 import { sanitise } from '../lib/config.js'
 import { sha256Buffer } from '../lib/crypto.js'
 import { Engine } from '../lib/engine.js'
-import { restoreSnapshot } from '../lib/restore.js'
+import { ensureDownloadSpace, missingDownloadBytes, restoreSnapshot } from '../lib/restore.js'
+import { LocalStore } from '../lib/store.js'
 
 function buildHome() {
   const root = mkdtempSync(join(tmpdir(), 'dcr-home-'))
@@ -104,7 +105,7 @@ test('snapshot, dedupe, materialise, verify and apply on a fixture home', async 
     const victim = join(fixture.home, 'storages', 'schedule.json')
     rmSync(victim)
     assert.equal(existsSync(victim), false)
-    engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE' })
+    engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE', acknowledgeActiveSessions: true })
     const applied = await waitJob(engine)
     assert.equal(applied.restartRequired, true)
     assert.ok(applied.preRestoreSnapshot)
@@ -237,6 +238,7 @@ test('restore writes nothing into ~/.dsh when the network dies during prefetch',
         where: 'cloud',
         mode: 'apply',
         passphrase: '',
+        acknowledgeActiveSessions: true,
         log: () => {},
       }),
       /未改动|下载/,
@@ -279,10 +281,72 @@ test('restore needs no network once every blob is local', async () => {
       where: 'local',
       mode: 'apply',
       passphrase: '',
+      acknowledgeActiveSessions: true,
       log: () => {},
     })
     assert.equal(result.failedCount, 0)
     assert.ok(existsSync(join(fixture.home, 'storages', 'schedule.json')), '文件回来了')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('apply is refused while sessions are still being written to', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    await assert.rejects(
+      () => restoreSnapshot({
+        paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' },
+        config, store: engine.store, transport: null,
+        id: snap.snapshot.id, where: 'local', mode: 'apply', passphrase: '', log: () => {},
+      }),
+      (error) => {
+        assert.equal(error.status, 409)
+        assert.equal(error.code, 'ACTIVE_SESSIONS')
+        assert.ok(error.activeSessions >= 1)
+        return true
+      },
+    )
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('disk-space preflight reports how much is missing', () => {
+  const fixture = buildHome()
+  try {
+    const store = new LocalStore(fixture.dataDir).ensure()
+    const manifest = {
+      id: 'snap-space', files: [
+        { p: 'a', h: 'a'.repeat(64), s: 10 },
+        { p: 'b', h: 'b'.repeat(64), s: 20 },
+        { p: 'c', h: 'a'.repeat(64), s: 10 },
+      ],
+    }
+    const need = missingDownloadBytes({ store, manifest })
+    assert.deepEqual(need, { bytes: 30, blobs: 2 }, '同一个 hash 只算一次')
+    assert.equal(ensureDownloadSpace({ store, manifest, dataDir: fixture.dataDir }).ok, true)
+    assert.throws(
+      () => ensureDownloadSpace({ store, manifest, dataDir: fixture.dataDir, marginBytes: Number.MAX_SAFE_INTEGER }),
+      (error) => error.status === 507 && /磁盘空间不足/.test(error.message),
+    )
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('the running job can be cancelled and the slot is freed', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startJob('backup', () => new Promise(() => {}))
+    const cancelled = engine.cancelJob('测试中止')
+    assert.equal(cancelled.state, 'cancelled')
+    assert.match(cancelled.error, /测试中止/)
+    assert.ok(engine.startJob('backup', async () => ({ snapshot: { id: 'snap-ok' } })), '任务槽已释放')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }

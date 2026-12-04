@@ -46,17 +46,47 @@ POST /restore  { "id": "snap-YYYYMMDD-HHMMSS", "where": "cloud", "mode": "dry-ru
 
 dry-run 全绿，才继续下一步。它验证的正是"口令对不对、blob 全不全、哈希有没有坏"。
 
-### 3.2 再 apply（不可逆操作）
+### 3.2 再 apply：三段式 + 两道闸门
 
 ```json
 POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm": "RESTORE" }
 ```
 
-- `mode: "apply"` **必须**带上 `confirm: "RESTORE"`，否则返回 400；
-- 页面上还需要勾选确认框并手动输入 `RESTORE`，点击前会再弹一次二次确认文案；
-- 加密快照如果没配 `encryption.passphrase` / `encryption.passphraseEnv`，请求里也可以带 `passphrase`。
+`apply` **必须**带上 `confirm: "RESTORE"`（否则 400）；页面上还要勾选确认框并手动输入 `RESTORE`，点击前会再弹一次二次确认文案；加密快照如果没配 `encryption.passphrase` / `encryption.passphraseEnv`，请求里也可以带 `passphrase`。
 
-> apply 会**覆盖 `dshHome` 下的同名路径**（但不会删除快照里没有的文件）。它不会先问你"要不要保留新版"，安全网是下面 §4 在写文件前自动落下的那份 `pre-restore` 快照。
+它不是"边下载边覆盖"，而是三段：
+
+| 段 | 做什么 | 会不会写 `dshHome` |
+| --- | --- | --- |
+| ① 预下载并校验 | 把清单引用的 blob 全部下齐（云端缺的补齐），逐个解密并比对 sha256 | **不写**，一个字节都不动 |
+| ② 落 `pre-restore` 快照 | 对将被覆盖的路径做一份普通本地快照（见 §4） | 只读源文件 + 写本地快照库 |
+| ③ 纯本地回填 | 只用本地 blob 把内容写回 `dshHome` 的对应位置 | 只在这一段写 |
+
+①②任一段失败（口令错、缺 blob、哈希不符、断线）都会报错停下，`dshHome` 保持原样。所以"恢复失败反而把数据搞坏了"这种情形，在设计上不会发生。
+
+#### 为什么会被拒绝恢复
+
+写盘之前还有两道前置闸门，命中就直接拒绝，**不会开始回填**。
+
+**闸门一 · 有会话仍在写入 → 409 `ACTIVE_SESSIONS`**
+
+插件检查最近 `activeWindowMinutes`（默认 10）分钟内被写过的会话文件；有则返回 409，`error` 文本含「检测到 N 个会话…」。原因很简单：这些会话正在被 DSH 追加写，回填会和它互相覆盖。
+
+两种处理办法：
+
+- **等**：退出正在用的会话（或直接退出 DSH），过了这个时间窗口再 apply——最省事，也最安全；
+- **确认继续**：请求体带 `acknowledgeActiveSessions: true`（页面上勾掉那条提示），承担"这些会话最近几分钟的新内容被快照里的旧版本覆盖"的代价。真要这么做，先确认这份快照之后的东西你可以不要。
+
+**闸门二 · 磁盘空间不够 → 507 `ENOSPC_PREFLIGHT`**
+
+插件按清单算出**尚未在本地**的 blob 总字节，与数据目录所在卷的可用空间比较，并留 64 MB 余量；不够就返回 507，报错里写明「还需要下载 X MB / 只剩 Y MB」。
+
+两种处理办法：
+
+- **腾空间**：清理数据目录所在卷上的无用文件（旧快照、回收站、临时文件），或改用 `where: "local"` 只做本地回填（不需要再下载）；
+- **换卷**：用 `POST /datadir` 把数据目录迁到空间更大的盘（旧目录保留、重启后生效），再重新 apply。
+
+> 两道闸门只在 `mode: "apply"` 介入；它们不改变快照内容，也不删除任何文件——只是拒绝在"正在写"或"放不下"的时候动手。
 
 ### 3.3 只想拿到文件？
 
@@ -83,6 +113,10 @@ POST /materialize  { "id": "snap-...", "outPath": "<可选：输出目录>" }
     ```
 
     然后拿这个 id 走 `materialize` / `restore`（参数以 `dsh-cloud-recover --help` 为准，实现见 `scripts/dcr.mjs`）。
+
+> CLI 的 `restore --apply` 与侧栏走**同一套闸门**：
+> 若有会话在最近 `restoreActiveWindowMinutes`（默认 10）分钟内仍在写入，会返回 409 并中止，确认要覆盖时加 `--acknowledge-active`；
+> 磁盘空间不足则返回 507 并在报错里写明还缺多少。
 - 恢复**只写清单里列出的路径**：快照里没有的额外文件**不会被删除**，也不会被清理。
 
 磁盘上没有"再存一份将被覆盖的数据"这回事：多出来的只是一份只含新增内容 blob 的快照，所以不必为 apply 预留整整一份副本的空间，但仍要留出恢复本身要写入的余量。这份快照和日常快照存放在同一个本地仓库里，清理逻辑见 `lib/archive.js`——确认恢复无误之前先别删它。
@@ -144,6 +178,8 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 | dry-run 失败在 `verify` | 口令不对 / blob 损坏 / 缺 blob | 换对 `passphrase`；换更早的快照；从云端补 blob（`where: "cloud"`） |
 | dry-run 失败在 `download` | 云端不可达 / 凭据失效 | 先「测试连接」；或改用本地快照 `where: "local"` |
 | apply 400 | 少了 `confirm: "RESTORE"` | 按 §3.2 带上；页面版则勾选确认框并输入 `RESTORE` |
+| apply 409（`ACTIVE_SESSIONS`） | 最近 `activeWindowMinutes` 分钟内仍有会话在写 | 等窗口过去，或确认内容可弃后带 `acknowledgeActiveSessions: true`（§3.2 闸门一） |
+| apply 507（`ENOSPC_PREFLIGHT`） | 数据目录所在卷放不下还没下载的 blob | 腾空间、改用 `where: "local"`，或 `POST /datadir` 换卷（§3.2 闸门二） |
 | apply 中途失败 | 磁盘不足 / 路径被占用 / 权限 | 关掉占用进程、腾空间、换管理员权限后重试；先看 `<dataDir>/logs/recover.log` |
 | apply 后 GUI 数据没变 | 没重启 DSH | 停掉进程再起（§6） |
 | 恢复结果和预期不符，想退回去 | 选错了快照，或内容集当次不全 | 拿 `preRestoreSnapshot` 的 id 按 §4 走一遍恢复，然后重启 DSH |

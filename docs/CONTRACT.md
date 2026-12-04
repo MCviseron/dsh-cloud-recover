@@ -48,7 +48,8 @@ dsh-cloud-recover/
   localRetention: 14,            // 本地快照保留条数
   cloudRetention: 30,            // 云端快照保留条数
   uploadEnabled: true,           // 生成快照后是否上传云端
-  emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
+  emergencyGuard: false,
+  restoreActiveWindowMinutes: 10,  // apply 闸门一的时间窗口（分钟）         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
   scopes: {                      // 内容集（默认=精简核心）
     sessions: true,              // ~/.dsh/sessions（会话全文 .zstd）
     storages: true,              // ~/.dsh/storages（workspace.json / schedule.json / 缓存）
@@ -186,8 +187,9 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
 | POST | `/backup` | `{ kind?:'manual', upload?:boolean }` | `{ ok, jobId }`；已有任务时 409 |
 | POST | `/snapshots/delete` | `{ id, where:'local'\|'cloud'\|'both' }` | `{ ok, deleted:{local,cloud} }` |
-| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string }` | `{ ok, jobId }` |
+| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 409 `ACTIVE_SESSIONS` / 507 `ENOSPC_PREFLIGHT`（见下） |
 | GET | `/job` | — | `{ ok, job:Job \| null }` |
+| POST | `/job/cancel` | — | `{ ok, job }`（`state` 变 `cancelled` 并释放任务槽）；没有运行中任务时 400 |
 | POST | `/materialize` | `{ id, outPath?:string }` | `{ ok, path, bytes }`（本地 blob 重组为明文 tar.gz） |
 | GET | `/keypair` | — | `{ ok, publicKey, fingerprint }` |
 | POST | `/keypair/rotate` | — | `{ ok, publicKey, fingerprint }` |
@@ -198,7 +200,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 **Job**：单任务槽位。
 
 ```json
-{ "id": "job-...", "type": "backup|restore", "state": "running|done|failed",
+{ "id": "job-...", "type": "backup|restore", "state": "running|done|failed|cancelled",
   "phase": "scan|hash|upload|manifest|prune|download|verify|extract|safety",
   "percent": 42, "message": "上传 12/261", "startedAt": 1796300403120,
   "finishedAt": 0, "result": {}, "error": "" }
@@ -206,6 +208,23 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 `POST /restore` 的 `mode:'apply'` 必须带 `confirm:'RESTORE'`，否则 400。
 **本次交付不执行恢复**：UI 按钮存在、可发 dry-run，apply 需用户二次确认（输入 `RESTORE`）。
+
+**三段式 apply**：① 预下载并校验全部 blob（**不写 `dshHome`**）→ ② 落 `kind:'pre-restore'` 快照 → ③ 纯本地回填（不再联网）。①或②失败即报错停下，`dshHome` 不动。
+
+**两道前置闸门（仅 `mode:'apply'`）**：
+
+1. **活跃会话**：检查最近 `activeWindowMinutes`（默认 10）分钟内被写过的会话文件；命中则返回 **409**，`error` 文本含「检测到 N 个会话…」，请求必须带 `acknowledgeActiveSessions: true` 才继续。
+2. **磁盘空间**：按清单算出**尚未在本地**的 blob 总字节，与数据目录所在卷可用空间比较并留 64 MB 余量；不够返回 **507**，报错里带「还需要下载 X MB / 只剩 Y MB」。
+
+**错误码**：
+
+| 状态码 | `code` | 触发 |
+|---|---|---|
+| 409 | `ACTIVE_SESSIONS` | 闸门一命中且未带 `acknowledgeActiveSessions` |
+| 507 | `ENOSPC_PREFLIGHT` | 闸门二命中（空间不足） |
+| 400 | — | `apply` 缺 `confirm:'RESTORE'`；或 `POST /job/cancel` 时没有运行中任务 |
+
+**任务可中止**：`POST /job/cancel` 把运行中的任务置为 `cancelled` 并释放任务槽，下一次备份/恢复不再被 409 挡住。
 
 **异常守护（`guard`）**：`GET /status` 的 `guard` 字段只承载告警信息（是否触发、最近一次告警原因与时间）；守护**不写 `~/.dsh`、不自动恢复、不自动删除**，任何恢复仍只能由 `POST /restore` 显式发起。
 
@@ -263,7 +282,12 @@ exports.apply = function (ctx) {
   其结果 id 回给调用方；并把 manifest 的 `files[].p` 限制在 `dshHome` 之内（拒绝 `..` 与绝对路径）。
 - `apply` 只覆盖快照里出现的路径，**不删除**当前多余文件。
 - 上传必须跳过远端已存在 blob，保证增量；写入必须是原子的（先 `.part` 再 `rename`），
-  否则中断会留下被截断但"名字存在"的 blob。
-- 每次远端调用都必须有超时（普通 120 秒 / 传输 30 分钟）；任务 15 分钟无进展视为死亡。
+  否则中断会留下被截断但"名字存在"的 blob；`rename` 之后必须 `stat` 比对远端字节数与本地大小，
+  不一致就删掉远端文件并报错，绝不把大小不符的 blob 记成已上传。
+- 每次远端调用都必须有超时（普通 120 秒 / 传输 30 分钟）；任务 15 分钟无进展视为死亡并释放任务槽。
+- `apply` 进入写盘之前必须过两道前置闸门：活跃会话（`activeWindowMinutes` 内被写过的会话文件 → 409，
+  需 `acknowledgeActiveSessions: true`）与磁盘预检（未在本地 blob 总字节 + 64 MB 余量 > 卷可用空间 → 507）；
+  闸门不通过时不得触碰 `dshHome`。
+- 运行中的任务必须可被 `POST /job/cancel` 中止（`Job.state: 'cancelled'`），中止后立即释放单任务槽。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
 - 不读取、不依赖任何其它插件的内部状态；不修改参考实现 `D:/Program/QQ-Bot-Class/dsh-bot/plugin`。
