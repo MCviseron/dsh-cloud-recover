@@ -10,6 +10,7 @@ import { deriveKey, newSalt, sealBuffer, openBuffer, sha256Buffer } from '../lib
 import { safeJoin, snapshotId, isoLocal } from '../lib/util.js'
 import { writeTarGz } from '../lib/tar.js'
 import { LocalStore } from '../lib/store.js'
+import { Scheduler } from '../lib/scheduler.js'
 
 test('safeJoin refuses escapes', () => {
   const home = 'C:/Users/x/.dsh'
@@ -85,6 +86,38 @@ test('tar.gz export is readable by the system tar', async () => {
     const extracted = join(dir, 'x')
     execFileSync('tar', ['-xzf', out, '-C', dir])
     assert.equal(readFileSync(join(dir, 'storages', 'b.bin')).length, 1500)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('scheduler never starts a second run while one is still in flight', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dcr-sched-'))
+  try {
+    let calls = 0
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const scheduler = new Scheduler({
+      // 00:00 保证"今天这一拍"在任何时刻都已经过去，测试不依赖真实时钟
+      dataDir: dir,
+      getConfig: () => ({ enabled: true, scheduleEnabled: true, backupTime: '00:00', catchUp: true }),
+      onRun: async () => {
+        calls += 1
+        await gate
+        return { snapshot: { id: 'snap-test' } }
+      },
+      log: () => {},
+    })
+    const first = scheduler.tick()
+    for (let i = 0; i < 50 && calls === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.equal(calls, 1, '第一拍已经开始')
+    await scheduler.tick()
+    assert.equal(calls, 1, '任务在跑时第二拍不得再起一次')
+    release()
+    await first
+    assert.equal(scheduler.state.lastResult.snapshot, 'snap-test', '成功记录里带上了快照 id')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

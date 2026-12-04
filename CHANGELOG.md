@@ -5,6 +5,19 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.1] — 2026-12-04
+
+修掉首轮真实使用暴露的三个问题，并补上对应回归测试。
+
+### Fixed
+
+- **调度器重复触发**：上一轮备份还在跑（大上传可能十几分钟）时，每 60 秒的心跳会再触发一次，日志里堆出 `自动备份失败：已有任务在运行` 的假错误。现在任务在跑时整拍跳过。
+- **“上次自动备份”的快照 id 为空**：成功记录取自任务结果的 `manifest.id`，而结果里其实叫 `snapshot.id`，导致 `lastResult.snapshot` 恒为 null；已改为优先取 `snapshot.id`。
+- **侧栏首屏多付两次 SSH 握手**：`GET /status` 与 `GET /snapshots` 各自新建一条连接（一次握手约 3 秒，实测 `/snapshots` 曾超过 10 秒未返回）。现在引擎内复用同一条连接（空闲两分钟自动断开），`GET /status` 的远端状态改为 30 秒缓存，并新增 `remote.checkedAt` / `remote.cached` 两个字段；列表、删除、云端导出共用这条连接。
+
+### Added
+
+- 回归测试：任务进行中第二次心跳不得再起一次；成功记录必须带上快照 id（测试总数 13 → 14）。
 ## [0.1.0] — 2026-12-04
 
 首个版本。发布节奏与页面上的 `package.json` `version` 一致（`0.1.0`）。
@@ -43,4 +56,5 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MCviseron/dsh-cloud-recover/releases/tag/v0.1.0
