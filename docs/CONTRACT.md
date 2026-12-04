@@ -48,8 +48,9 @@ dsh-cloud-recover/
   localRetention: 14,            // 本地快照保留条数
   cloudRetention: 30,            // 云端快照保留条数
   uploadEnabled: true,           // 生成快照后是否上传云端
-  emergencyGuard: false,
-  restoreActiveWindowMinutes: 10,  // apply 闸门一的时间窗口（分钟）         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
+  blobCacheTtlMinutes: 60,       // 临时 blob 缓存 TTL（分钟，范围 5–10080）：无本地快照引用的下载内容闲置多久后清理
+  emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
+  restoreActiveWindowMinutes: 10,  // apply 闸门一的时间窗口（分钟）
   scopes: {                      // 内容集（默认=精简核心）
     sessions: true,              // ~/.dsh/sessions（会话全文 .zstd）
     storages: true,              // ~/.dsh/storages（workspace.json / schedule.json / 缓存）
@@ -181,7 +182,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 | 方法 | 路径 | 请求体 | 响应要点 |
 |---|---|---|---|
-| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, config, serverTime }` |
+| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlMinutes, lastSweepAt }, config, serverTime }` |
 | GET | `/config` | — | `{ ok, config }`（脱敏） |
 | PUT | `/config` | 部分 config | `{ ok, config }`（脱敏） |
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
@@ -213,7 +214,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 **两道前置闸门（仅 `mode:'apply'`）**：
 
-1. **活跃会话**：检查最近 `activeWindowMinutes`（默认 10）分钟内被写过的会话文件；命中则返回 **409**，`error` 文本含「检测到 N 个会话…」，请求必须带 `acknowledgeActiveSessions: true` 才继续。
+1. **活跃会话**：检查最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件；命中则返回 **409**，`error` 文本含「检测到 N 个会话…」，请求必须带 `acknowledgeActiveSessions: true` 才继续。
 2. **磁盘空间**：按清单算出**尚未在本地**的 blob 总字节，与数据目录所在卷可用空间比较并留 64 MB 余量；不够返回 **507**，报错里带「还需要下载 X MB / 只剩 Y MB」。
 
 **错误码**：
@@ -285,9 +286,13 @@ exports.apply = function (ctx) {
   否则中断会留下被截断但"名字存在"的 blob；`rename` 之后必须 `stat` 比对远端字节数与本地大小，
   不一致就删掉远端文件并报错，绝不把大小不符的 blob 记成已上传。
 - 每次远端调用都必须有超时（普通 120 秒 / 传输 30 分钟）；任务 15 分钟无进展视为死亡并释放任务槽。
-- `apply` 进入写盘之前必须过两道前置闸门：活跃会话（`activeWindowMinutes` 内被写过的会话文件 → 409，
+- `apply` 进入写盘之前必须过两道前置闸门：活跃会话（`restoreActiveWindowMinutes` 内被写过的会话文件 → 409，
   需 `acknowledgeActiveSessions: true`）与磁盘预检（未在本地 blob 总字节 + 64 MB 余量 > 卷可用空间 → 507）；
   闸门不通过时不得触碰 `dshHome`。
 - 运行中的任务必须可被 `POST /job/cancel` 中止（`Job.state: 'cancelled'`），中止后立即释放单任务槽。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
+- 临时 blob 清理（`blobCacheTtlMinutes`，默认 60，范围 5–10080）只有三条边界：只处理 `local/store` 下
+  **未被任何本地清单引用**的过期 blob；有任务在跑时整体跳过（那些 blob 可能正被读取）；未超过 TTL 的不动。
+  `local/snapshots/`、`pre-restore` 快照与云端归档**永不**因此被删。触发时机：启动时立即补扫一次
+  （覆盖"DSH 没开、期间已过期"的情况），之后心跳每 5 分钟试一次。
 - 不读取、不依赖任何其它插件的内部状态；不修改参考实现 `D:/Program/QQ-Bot-Class/dsh-bot/plugin`。

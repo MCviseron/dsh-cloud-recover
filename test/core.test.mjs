@@ -1,5 +1,5 @@
 /** Unit tests: path guards, config merge semantics, crypto round-trip, tar output. */
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -150,6 +150,37 @@ test('list sidecar drops the file table but keeps what rows need', () => {
   const metaSize = JSON.stringify(meta).length
   const fullSize = JSON.stringify(manifest).length
   assert.ok(metaSize < fullSize * 0.01, '旁路文件应小于完整清单的 1%（实测 ' + metaSize + ' vs ' + fullSize + ' 字节）')
+})
+
+test('temporary blobs are swept only when unreferenced AND past the TTL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dcr-sweep-'))
+  try {
+    const store = new LocalStore(dir).ensure()
+    const put = (content) => {
+      const file = join(dir, 'src-' + content)
+      writeFileSync(file, content)
+      const sha = sha256Buffer(Buffer.from(content))
+      store.putBlob(sha, file)
+      return sha
+    }
+    const referenced = put('referenced-by-snapshot')
+    const oldOrphan = put('downloaded-long-ago')
+    const freshOrphan = put('downloaded-just-now')
+    store.writeManifest({ id: 'snap-1', createdAtMs: 1, files: [{ p: 'a', h: referenced }] })
+    const old = new Date(Date.now() - 3 * 60 * 60 * 1000)
+    utimesSync(store.blobPath(oldOrphan), old, old)
+
+    assert.equal(store.temporaryBlobs().length, 2, '两个孤儿 blob（不含被引用的那个）')
+    const result = store.sweepTemporary({ olderThanMs: 60 * 60 * 1000 })
+    assert.equal(result.deleted, 1, '只删过期那个')
+    assert.ok(result.freedBytes > 0)
+    assert.equal(store.hasBlob(oldOrphan), false, '过期孤儿被清掉')
+    assert.ok(store.hasBlob(freshOrphan), '未过期的临时 blob 不动（可能正要用于恢复）')
+    assert.ok(store.hasBlob(referenced), '本地快照引用的 blob 绝不能删')
+    assert.equal(store.listManifests().length, 1, '快照清单未受影响')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('local store dedupes blobs and prunes orphans', () => {

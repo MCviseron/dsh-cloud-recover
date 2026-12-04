@@ -2,7 +2,7 @@
  * End-to-end engine test on a throwaway DSH home: snapshot → dedupe → materialise
  * → verify → apply. Nothing here touches a real ~/.dsh.
  */
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -347,6 +347,39 @@ test('the running job can be cancelled and the slot is freed', async () => {
     assert.equal(cancelled.state, 'cancelled')
     assert.match(cancelled.error, /测试中止/)
     assert.ok(engine.startJob('backup', async () => ({ snapshot: { id: 'snap-ok' } })), '任务槽已释放')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('temporary-blob sweep skips while a job runs, and reports cache usage', () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    // 造一个"很久以前下载、没有任何本地快照引用"的 blob
+    const store = engine.store
+    const source = join(fixture.root, 'orphan.txt')
+    writeFileSync(source, 'orphan blob')
+    const sha = sha256Buffer(readFileSync(source))
+    store.putBlob(sha, source)
+    store.writeManifest({ id: 'snap-keep', createdAtMs: 1, files: [] })
+    const old = new Date(Date.now() - 5 * 60 * 60 * 1000)
+    utimesSync(store.blobPath(sha), old, old)
+
+    const stats = engine.cacheStats()
+    assert.equal(stats.temporaryBlobs, 1, '状态里能看到临时占用')
+    assert.equal(stats.ttlMinutes, 60)
+
+    engine.job = { state: 'running' }
+    const skipped = engine.sweepTemporaryBlobs()
+    assert.equal(skipped.skipped, 'job-running')
+    assert.ok(store.hasBlob(sha), '任务在跑时不得删（可能在读）')
+
+    engine.job = null
+    const swept = engine.sweepTemporaryBlobs()
+    assert.equal(swept.deleted, 1)
+    assert.equal(store.hasBlob(sha), false, '空闲后按 TTL 清掉')
+    assert.equal(store.listManifests().length, 1, '本地快照仍在')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }

@@ -5,6 +5,27 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.5] — 2026-12-05
+
+「校验下载的那几百 MB 到底什么时候释放」——现在有明确答案：闲置一段时间后自动回收，而且关机错过的会在启动时补扫。
+
+### Added
+
+- **临时 blob 自动回收**（配置 `blobCacheTtlMinutes`，默认 60，范围 5–10080）。
+  - **什么叫临时**：为校验或恢复下载下来、但**没有任何本地快照引用**的 blob。判断方式是"内容哈希不在任何 `local/snapshots/*.json` 的文件表里" + "文件 mtime 超过 TTL"（mtime 就是下载时间，不需要额外记账）。
+  - **触发**：① 插件启动时立即补扫一次（覆盖 DSH 没开、期间已过期的场景）② 之后心跳每 5 分钟试一次。
+  - **两条安全边界**：有任务在运行（可能正在读这些 blob）时整轮跳过；未超 TTL 的一律不动（刚下载的不会误删）。
+  - **绝不越界**：只删 `local/store/` 下未被本地清单引用的过期 blob，绝不触碰 `local/snapshots/`、`pre-restore` 快照与云端归档。
+- **`GET /status` 新增 `cache`**：`{ temporaryBlobs, temporaryBytes, ttlMinutes, lastSweepAt }`；侧栏「存储」分组新增一行「临时缓存 N 个 · X MB」，为 0 时显示「无」。
+
+### 说明（为什么恢复不用重新下载）
+
+- 完整校验下载并通过哈希校验的 blob **直接进本地内容寻址库**，与本地快照的 blob 同一套存储；随后的恢复命中本地即不联网。
+- 未校验直接 `apply` 时，恢复第一阶段本来就会预下载并校验全部 blob（0.1.2 的三段式），所以不存在"没校验就恢复"。
+
+### 回归
+
+- 测试 22 → 24：`temporary blobs are swept only when unreferenced AND past the TTL`（造三个 blob：被引用 / 过期孤儿 / 刚下载的孤儿，断言只删过期孤儿）、`temporary-blob sweep skips while a job runs, and reports cache usage`（任务在跑时一个都不删，结束后才清）。
 ## [0.1.4] — 2026-12-05
 
 三个体感问题：云端列表慢、选好的恢复目标会丢、版本号报错。
@@ -105,6 +126,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.5]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.1...v0.1.2

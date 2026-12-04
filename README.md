@@ -18,8 +18,9 @@
 - 🖥️ **侧栏一级页面**：概览、手动备份、本地/云端快照两张表、设置、恢复区、日志尾巴，一个页面全包。
 - ☁️ **自建云端**：任意装了 OpenSSH 的主机，认证方式支持 ed25519 密钥（插件可自生成）与密码。
 - ♻️ **一键恢复**：先 `dry-run` 下载 + 解密 + 校验（不写任何文件）；`apply` 前自动落一份 kind 为 `pre-restore` 的**普通本地快照**（内容寻址去重，通常几乎不额外占空间），其 id 出现在恢复结果的 `preRestoreSnapshot` 字段里——要回退，就用同一套恢复/导出路径对那份快照操作。
-- 🧯 **恢复前检查 + 任务可中止**：`apply` 走三段式（先下齐并校验 blob → 落 `pre-restore` 快照 → 纯本地回填），写盘前还要过两道前置闸门——最近 `activeWindowMinutes`（默认 10）分钟内被写过的会话会返回 **409**（需 `acknowledgeActiveSessions: true` 才继续），磁盘放不下要下载的 blob 会返回 **507**（报「还需要下载 X MB / 只剩 Y MB」，留 64 MB 余量）；正在跑的备份/恢复可用 `POST /job/cancel` 中止。
+- 🧯 **恢复前检查 + 任务可中止**：`apply` 走三段式（先下齐并校验 blob → 落 `pre-restore` 快照 → 纯本地回填），写盘前还要过两道前置闸门——最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话会返回 **409**（需 `acknowledgeActiveSessions: true` 才继续），磁盘放不下要下载的 blob 会返回 **507**（报「还需要下载 X MB / 只剩 Y MB」，留 64 MB 余量）；正在跑的备份/恢复可用 `POST /job/cancel` 中止。
 - 🧹 **保留策略**：本地 14 份、云端 30 份（可改），超出按清单清理本插件命名空间内的对象。
+- 🗄️ **临时缓存自动回收**：为校验/恢复临时下载、且**没有任何本地快照引用**的 blob，闲置 `blobCacheTtlMinutes`（默认 60 分钟，可配 5–10080）后自动清理；启动时补扫一次、之后每 5 分钟试一次，只删 `local/store` 下无引用的过期 blob——快照与云端归档永不因此被删。
 - 💽 **数据目录可迁移**：`config.json`（含口令）固定在 `%USERPROFILE%\dsh-cloud-recover`，`keys/`、`local/`、`logs/`、`state.json` 可用 `POST /datadir` 整体挪到另一块盘（旧目录不删、重启生效）。
 - 🛟 **异常守护（只告警）**：会话数从 ≥5 掉到 0、插件数从 ≥3 掉到 0、或 `profiles/<profile>/package.json` 消失时在侧栏告警（30 分钟内只报一次）；**不写 `~/.dsh`、不自动恢复、不自动删除**。
 - 🧰 **CLI 兜底**：DSH 没起来也能用 `scripts/dcr.mjs`（`dsh-cloud-recover` 命令）做 `list / materialize / restore`。

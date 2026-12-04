@@ -70,7 +70,7 @@ POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm":
 
 **闸门一 · 有会话仍在写入 → 409 `ACTIVE_SESSIONS`**
 
-插件检查最近 `activeWindowMinutes`（默认 10）分钟内被写过的会话文件；有则返回 409，`error` 文本含「检测到 N 个会话…」。原因很简单：这些会话正在被 DSH 追加写，回填会和它互相覆盖。
+插件检查最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件；有则返回 409，`error` 文本含「检测到 N 个会话…」。原因很简单：这些会话正在被 DSH 追加写，回填会和它互相覆盖。
 
 两种处理办法：
 
@@ -178,7 +178,7 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 | dry-run 失败在 `verify` | 口令不对 / blob 损坏 / 缺 blob | 换对 `passphrase`；换更早的快照；从云端补 blob（`where: "cloud"`） |
 | dry-run 失败在 `download` | 云端不可达 / 凭据失效 | 先「测试连接」；或改用本地快照 `where: "local"` |
 | apply 400 | 少了 `confirm: "RESTORE"` | 按 §3.2 带上；页面版则勾选确认框并输入 `RESTORE` |
-| apply 409（`ACTIVE_SESSIONS`） | 最近 `activeWindowMinutes` 分钟内仍有会话在写 | 等窗口过去，或确认内容可弃后带 `acknowledgeActiveSessions: true`（§3.2 闸门一） |
+| apply 409（`ACTIVE_SESSIONS`） | 最近 `restoreActiveWindowMinutes` 分钟内仍有会话在写 | 等窗口过去，或确认内容可弃后带 `acknowledgeActiveSessions: true`（§3.2 闸门一） |
 | apply 507（`ENOSPC_PREFLIGHT`） | 数据目录所在卷放不下还没下载的 blob | 腾空间、改用 `where: "local"`，或 `POST /datadir` 换卷（§3.2 闸门二） |
 | apply 中途失败 | 磁盘不足 / 路径被占用 / 权限 | 关掉占用进程、腾空间、换管理员权限后重试；先看 `<dataDir>/logs/recover.log` |
 | apply 后 GUI 数据没变 | 没重启 DSH | 停掉进程再起（§6） |
