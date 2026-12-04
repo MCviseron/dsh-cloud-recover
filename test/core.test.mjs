@@ -11,6 +11,8 @@ import { safeJoin, snapshotId, isoLocal } from '../lib/util.js'
 import { writeTarGz } from '../lib/tar.js'
 import { LocalStore } from '../lib/store.js'
 import { Scheduler } from '../lib/scheduler.js'
+import { metaOf } from '../lib/archive.js'
+import { classifySnapshotFile } from '../lib/transport.js'
 
 test('safeJoin refuses escapes', () => {
   const home = 'C:/Users/x/.dsh'
@@ -121,6 +123,33 @@ test('scheduler never starts a second run while one is still in flight', async (
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('snapshot files are classified without producing duplicate rows', () => {
+  assert.deepEqual(classifySnapshotFile('snap-1.json'), { kind: 'manifest', id: 'snap-1' })
+  assert.deepEqual(classifySnapshotFile('snap-1.meta'), { kind: 'meta', id: 'snap-1' })
+  assert.deepEqual(classifySnapshotFile('snap-1.meta.json'), { kind: 'meta', id: 'snap-1' }, '早期构建写的旁路文件也必须当旁路，否则同一快照显示两行')
+  assert.equal(classifySnapshotFile('snap-1.json.part'), null, '半成品不得参与列举')
+  assert.equal(classifySnapshotFile('notes.txt'), null)
+})
+
+test('list sidecar drops the file table but keeps what rows need', () => {
+  // 用接近真实的规模：11k 个文件条目，正是"列表要拉 1.5MB"的来源
+  const files = Array.from({ length: 2000 }, (_, index) => ({ p: 'sessions/ws/s' + index + '/session.v4.jsonl.zstd', h: 'a'.repeat(64), s: 1234, m: 1 }))
+  const manifest = {
+    id: 'snap-x', kind: 'auto', createdAt: '2026-12-05T00:00:00.000+08:00', createdAtMs: 1,
+    stats: { files: files.length, bytes: 10, sessions: 3, plugins: 4 },
+    encryption: { enabled: true }, uploaded: { at: 'now', bytes: 9 },
+    files,
+  }
+  const meta = metaOf(manifest)
+  assert.equal(meta.files, undefined, '不得包含文件表')
+  assert.deepEqual(meta.stats, manifest.stats)
+  assert.equal(meta.encryption.enabled, true)
+  assert.equal(meta.id, 'snap-x')
+  const metaSize = JSON.stringify(meta).length
+  const fullSize = JSON.stringify(manifest).length
+  assert.ok(metaSize < fullSize * 0.01, '旁路文件应小于完整清单的 1%（实测 ' + metaSize + ' vs ' + fullSize + ' 字节）')
 })
 
 test('local store dedupes blobs and prunes orphans', () => {

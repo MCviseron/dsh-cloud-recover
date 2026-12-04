@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.4] — 2026-12-05
+
+三个体感问题：云端列表慢、选好的恢复目标会丢、版本号报错。
+
+### Fixed
+
+- **云端快照列表 9.5 秒 → 0.6 秒**：列表原来要读完整清单，而今每份清单含 1.1 万个文件的表（约 1.5 MB），每次打开页面都要把这些字节全部拉下来。现在上传时额外写一份 `snapshots/<id>.meta` 旁路文件（只含列表要展示的字段），列表优先读它；老快照没有旁路文件时回落到完整清单，并**顺手补写**一份。实测真机：首次 9.5 秒（含补齐两个老快照），之后 **0.59 秒**。
+- **旁路文件后缀与旧版本兼容**：旁路文件用 `.meta` 而不是 `.meta.json`——旧版本的列举逻辑按 `.json` 结尾过滤，用 `.json` 结尾会被当成第二份清单，同一条快照显示两行。新增的 `classifySnapshotFile()` 同时把早期构建写下的 `.meta.json` 识别为旁路、把 `.part` 直接忽略，因此**升级后重复行自动消失，不需要清理服务器上的任何文件**。
+- **恢复目标不再丢**：`target` 原先只存在组件 state 里，切走页面就没了。现在选择会存进浏览器本地存储（键 `dsh-cloud-recover:restore-target`），回来时自动恢复；恢复前会校验该 id 仍存在于当前本地/云端列表且记录不超过 7 天，否则静默清键（不会复活已被删除的快照）。`acked` 与 `RESTORE` 输入词**绝不持久化**——重新进入页面必须重新勾选并重新输入。
+- **版本号恒报 0.1.0**：`lib/index.js` 里有一个早期硬编码的 `version` 常量，覆盖了从 `package.json` 推导出的值。现在版本号只有一个来源（`package.json`）。
+
+### Changed
+
+- 保留策略（云端清理）改为读取完整清单（GC 需要文件表），列表路径不再触碰大文件。
 ## [0.1.3] — 2026-12-05
 
 把 0.1.2 之后列出的四项待办做完：恢复前两道闸门、上传后大小校验、任务可中止。配置与快照格式不变。
@@ -91,6 +105,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.0...v0.1.1
