@@ -60,8 +60,9 @@
   ],
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "prepublishOnly": "node --test \"test/*.test.mjs\"",
-    "pack:check": "npm pack --dry-run"
+    "prepublishOnly": "node scripts/check-client.mjs && node --test \"test/*.test.mjs\"",
+    "pack:check": "npm pack --dry-run",
+    "check:client": "node scripts/check-client.mjs"
   },
   "dependencies": {
     "ssh2": "^1.17.0"

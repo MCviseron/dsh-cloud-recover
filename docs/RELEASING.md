@@ -103,7 +103,19 @@ npmjs.com → Access Tokens → **Granular Access Token**：
 
 ---
 
-## 三、日常发版（自动）
+## 三、CI 行为说明（两个工作流）
+
+| 工作流 | 触发 | 做什么 |
+|---|---|---|
+| `.github/workflows/ci.yml` | 推 `main`、开 PR、手动 | node **22 与 24 双版本**跑：逐文件 `node --check` → `node --test` → `npm pack --dry-run` → **client 半身体检**（`scripts/check-client.mjs`：必须有 `__ModuleLoader__.load` 外壳、只允许 `require("react")`、不得创建 `<style>`、必须注册槽位） |
+| `.github/workflows/publish.yml` | 推 `v*` tag、手动 | 同一套检查 + **tag 与 `package.json` version 一致性校验** → 查该版本是否已在 npm → 未发布才 `npm publish --provenance` |
+
+两个关键设计：
+
+1. **已发布的版本不会让 CI 变红。** 先用 `npm view <name>@<version>` 查重：已存在就输出一条 notice 并跳过发布（退出码 0）。因此"手工首发了 0.1.0，之后再补打 `v0.1.0` tag"是正常的，不会出红叉。
+2. **缺 `NPM_TOKEN` 会明确报错而不是静默失败**：真要发布时才检查 Secret，缺了就以 `::error title=缺少 NPM_TOKEN::…` 失败，并提示去 Settings → Secrets 配置。
+
+## 四、日常发版（自动）
 
 ```bash
 # 1. 改代码、补 CHANGELOG（把 "未发布" 段的内容写清）
@@ -123,7 +135,7 @@ git push && git push --tags
 
 ---
 
-## 四、出问题怎么办
+## 五、出问题怎么办
 
 | 现象 | 处理 |
 |---|---|

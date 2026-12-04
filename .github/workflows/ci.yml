@@ -1,0 +1,55 @@
+# 每次推 main / 开 PR 都跑：语法 + 测试 + 打包清单 + engines 覆盖
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Syntax check every module
+        run: |
+          for f in lib/*.js scripts/*.mjs test/*.mjs; do
+            node --check "$f" || { echo "::error::$f 语法错误"; exit 1; }
+          done
+
+      - name: Test
+        run: node --test "test/*.test.mjs"
+
+      - name: Check tarball contents
+        run: npm pack --dry-run
+
+      - name: Client bundle must stay a plain browser module
+        run: node scripts/check-client.mjs
