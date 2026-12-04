@@ -1,0 +1,137 @@
+# 发布流程
+
+本插件当前版本 **0.1.0（未发布）**。npm 对**从未发布过的包**要求首次发布在交互式终端里完成（浏览器 / OTP 二次验证），
+所以第一次由人来做；之后由 `.github/workflows/publish.yml` 在打 tag 时自动发布。
+
+---
+
+## 一、首次发布（人工，一次性）
+
+### 0. 前置检查
+
+```bash
+cd D:/Program/DSH-Plugin-Class/dsh-cloud-recover
+node --test "test/*.test.mjs"     # 全绿
+npm pack --dry-run                # 看清将要发布的文件清单（当前 29 个文件、约 90 kB）
+npm view dsh-cloud-recover        # 应 404 —— 名字没被占用
+```
+
+### 1. 登录 npm
+
+```bash
+npm login            # 浏览器授权 + OTP
+npm whoami           # 应打印你的用户名
+```
+
+> 若 npm 账号还没开 2FA：先去 npmjs.com → Account → Enable 2FA。开着 2FA 的账号才被允许发布新包。
+
+### 2. 建仓库并推上去
+
+GitHub 上先建空仓库 `MCviseron/dsh-cloud-recover`（不要勾 README / .gitignore / license），然后：
+
+```bash
+cd D:/Program/DSH-Plugin-Class/dsh-cloud-recover
+git init
+git add -A
+git status                    # 确认 node_modules / local / *.log 没被加入
+git commit -m "feat: dsh-cloud-recover 0.1.0 — ~/.dsh 快照备份 + 加密异地上传 + 一键恢复"
+git branch -M main
+git remote add origin https://github.com/MCviseron/dsh-cloud-recover.git
+git push -u origin main
+```
+
+### 3. 首次发布
+
+```bash
+npm publish --access public
+```
+
+- 包名就是 `dsh-cloud-recover`（无 scope），所以 `--access public` 其实可省，写上更明确。
+- `prepublishOnly` 会自动再跑一遍测试；测试挂了就不会发出去。
+- 成功后立刻验证：
+
+```bash
+npm view dsh-cloud-recover version dist.tarball
+npm i -g dsh-cloud-recover@0.1.0 && dsh-cloud-recover list --data-dir ~/dsh-cloud-recover
+```
+
+### 4. 打首个 tag 并推送（让 CI 接管后续发布）
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+> 推送 tag 会触发 Actions。因为 0.1.0 已经手工发过，这次工作流会以 `EPUBLISHCONFLICT` 失败——**这是预期的**，
+> 属于"首发由人做"的一次性代价。也可以在打 tag 前把 workflow 的触发改成 `workflow_dispatch` 手动，避免这条红叉。
+
+### 5. 发布后收尾
+
+- 把 `CHANGELOG.md` 顶部标题从 `## [0.1.0] — 未发布（…）` 改成 `## [0.1.0] — YYYY-MM-DD`。
+- 在 GitHub 上为该 tag 建 Release，正文粘 CHANGELOG 的 0.1.0 段。
+
+---
+
+## 二、配置自动发布（一次性）
+
+### 1. 生成 npm Token
+
+npmjs.com → Access Tokens → **Granular Access Token**：
+
+| 项 | 值 |
+|---|---|
+| 名称 | `dsh-cloud-recover-ci` |
+| 过期 | 1 年（到期前记得换） |
+| Packages and scopes | Read and write，**只勾 `dsh-cloud-recover`** |
+| Organizations | 不勾 |
+| 2FA | 勾 "Bypass 2FA"（CI 无法交互输入 OTP） |
+
+复制 Token（只显示一次）。
+
+### 2. 写进 GitHub Secrets
+
+仓库 → Settings → Secrets and variables → Actions → New repository secret：
+
+- Name: `NPM_TOKEN`
+- Value: 上一步的 Token
+
+### 3. 打开 workflow 需要的权限
+
+仓库 → Settings → Actions → General → Workflow permissions：选 **Read and write permissions**。
+
+`publish.yml` 里已声明 `id-token: write`（npm provenance 用），这一步不需要额外配置。
+
+---
+
+## 三、日常发版（自动）
+
+```bash
+# 1. 改代码、补 CHANGELOG（把 "未发布" 段的内容写清）
+# 2. 选版本号：依赖/兼容对齐 → patch；新功能 → minor；破坏性变更 → major
+npm version patch          # 会同时改 package.json 并打 v0.1.1 tag
+git push && git push --tags
+```
+
+推送 tag 后工作流会：装依赖 → 跑测试 → 校验 **tag 与 package.json version 一致** → `npm publish --provenance`。
+
+版本号规则（与其它插件保持一致）：
+
+- 兼容性/依赖对齐 → **patch**
+- 新增功能、较大行为改进 → **minor**
+- 破坏性变更 → **major**
+- 打 tag 前必须：`package.json` 的 version 与 tag 完全一致、CHANGELOG 已记录、`node --test` 全绿。
+
+---
+
+## 四、出问题怎么办
+
+| 现象 | 处理 |
+|---|---|
+| `E404` / `ENEEDAUTH` | 没登录或 Token 没配上；`npm whoami` 检查 |
+| `EOTP` | Token 没勾 "Bypass 2FA" |
+| `EPUBLISHCONFLICT` | 该版本已存在；**不要**重复 bump 硬凑，先确认是不是 tag 重复触发 |
+| `403 Forbidden` | Token 没有这个包的写权限（Granular Token 要选对 package） |
+| 工作流报 tag 与 version 不一致 | 用 `npm version` 打 tag，别手打 `git tag` |
+| 发出去的版本有问题 | **72 小时内**可 `npm unpublish dsh-cloud-recover@x.y.z`；超时改用 `npm deprecate` 并发布修复版 |
+
+> 记住一条：**已经发布过的版本号不能再发同一个**。修 bug 就 patch 一个新版本，别指望删了重发。

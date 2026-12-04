@@ -1,0 +1,265 @@
+# dsh-cloud-recover — 冻结契约 (v0.1.0)
+
+本文件是**两端共同遵守的接口契约**。主机半边（`lib/index.js` 及 `lib/*.js`）与浏览器半边
+（`lib/client.js`）都只依赖这里写下的形状；任何一侧想改字段，先改这里。
+
+插件 id：`cloud-recover`　包名：`dsh-cloud-recover`　侧栏 id/key：`cloud-recover`
+
+---
+
+## 1. 目录结构
+
+```
+dsh-cloud-recover/
+  package.json           # dsh.bundle.patch + dsh.client.inject
+  cordis.patch.yml       # profile roster 行（id: cloud-recover）
+  lib/index.js           # Host 入口：name / DEFAULT_CONFIG / apply(ctx)
+  lib/config.js          # 配置加载、默认值、脱敏、时间解析
+  lib/crypto.js          # scrypt 派生 + AES-256-GCM 分块封装
+  lib/stats.js           # 扫描 DSH 状态：会话数/工作区数/插件数/任务数 + 内容集
+  lib/store.js           # 本地快照仓库（blob 去重 + manifest）
+  lib/transport.js       # ssh2 SFTP：连接/上传/列举/下载/删除/探测
+  lib/archive.js         # 快照构建、上传、保留策略、清理
+  lib/restore.js         # 恢复：dry-run / apply（加固：先落一份 kind: pre-restore 的本地快照）
+  lib/server.js          # 回环 HTTP API（本节 §5）
+  lib/scheduler.js       # 每日定时 + 错过补跑
+  lib/client.js          # 浏览器半边：侧栏按钮 + 一级页面
+  scripts/dcr.mjs        # CLI：DSH 没起来也能 list/materialize/restore
+  docs/                  # 契约、云端配置、客户端配置、恢复手册
+```
+
+---
+
+## 2. 配置（`<configDir>/config.json`，可被 profile 行 config 覆盖初值）
+
+`configDir` 固定为 `%USERPROFILE%/dsh-cloud-recover`，只放 `config.json`；可迁移的「数据目录」`dataDir` 见 §3——配置与口令不随数据目录搬家。
+
+默认值（`lib/config.js` 为唯一权威）：
+
+```js
+{
+  version: 1,
+  enabled: true,                 // 整插件开关
+  port: 39070,                   // 回环控制 API 端口
+  token: '',                     // 可选：非空时要求 x-recover-token
+  scheduleEnabled: true,
+  backupTime: '22:00',           // 本机时间 HH:MM
+  catchUp: true,                 // 启动时若今天该跑还没跑，补一次
+  localRetention: 14,            // 本地快照保留条数
+  cloudRetention: 30,            // 云端快照保留条数
+  uploadEnabled: true,           // 生成快照后是否上传云端
+  emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
+  scopes: {                      // 内容集（默认=精简核心）
+    sessions: true,              // ~/.dsh/sessions（会话全文 .zstd）
+    storages: true,              // ~/.dsh/storages（workspace.json / schedule.json / 缓存）
+    profilesConfig: true,        // profiles/<p>/{package.json,cordis.patch.yml,pnpm-lock.yaml}
+    rootFiles: true,             // ~/.dsh 根级小文件（*.json / .anonymous-user-id / .dshw-*）
+    credentials: true,           // .credentials.yaml（可关）
+    pluginData: true,            // *-plugin / task-board / .agent-presets / dsh-usage / llm-deepseek
+    attachments: false,          // ~/.dsh/attachments（189MB）
+    skins: false,                // skin-center + skins（314MB）
+    nodeModules: false,          // profiles/<p>/node_modules（152MB，可 pnpm 重装）
+    runtimes: false              // dsh-runtimes（89MB，可重下）
+  },
+  remote: {
+    host: '', port: 22, user: 'root',
+    authMode: 'key',             // 'key' | 'password'
+    keyPath: '',                 // 空 = 用插件自生成密钥 <dataDir>/keys/id_ed25519
+    password: '',                // 仅 authMode==='password'
+    root: 'dsh-backups'          // 远端相对 HOME 的目录
+  },
+  encryption: {
+    enabled: true,               // 云端内容加密（本地始终明文）
+    passphrase: '',              // 存于本机 config.json（0600），文档需明示
+    passphraseEnv: ''            // 非空则优先读环境变量
+  },
+  dshHome: '',                   // 空 = process.env.DSH_HOME ?? ~/.dsh
+  dataDir: '',                   // 空 = %USERPROFILE%/dsh-cloud-recover（刻意不在 ~/.dsh 内）；可迁到别的盘，见 §3
+  profile: ''                    // 空 = 'desktop'
+}
+```
+
+**脱敏规则（`GET /status`、`GET /config`）**：`remote.password`、`encryption.passphrase`
+一律返回 `''`，并附布尔位 `remote.passwordSet` / `encryption.passphraseSet`；
+`PUT /config` 收到空串表示“保持不变”，收到 `null` 或 `'-'` 表示清空。
+
+**异常守护（`emergencyGuard`，默认 `false`）**：开启后只做告警。
+
+触发条件（任一命中）：
+
+- 会话数从 ≥5 掉到 0；
+- 插件数从 ≥3 掉到 0；
+- `profiles/<profile>/package.json` 消失。
+
+节流：30 分钟内只报一次。告警通过 `GET /status` 的 `guard` 字段交给侧栏展示。
+
+**行为边界（硬）：只告警——不写 `~/.dsh`、不自动恢复、不自动删除任何文件或快照。** 它不改变任何数据，只是把"看起来被重置了"这件事告诉你。
+
+---
+
+## 3. 存储布局
+
+本机分两块：**配置根固定、数据目录可迁移**。
+
+配置根（固定）：`%USERPROFILE%/dsh-cloud-recover/` 只放 `config.json`（配置与口令，0600）。迁移数据目录时它不动。
+
+数据目录 `<dataDir>`（默认 `%USERPROFILE%/dsh-cloud-recover`，**不在 ~/.dsh 内**，避免同归于尽；可用 `POST /datadir` 整体迁到另一块盘）：
+
+```
+keys/id_ed25519  keys/id_ed25519.pub     # ed25519，首次启动生成，0600
+local/store/<ab>/<sha256>                # 明文 blob，按内容寻址去重
+local/snapshots/<id>.json                # 清单（§4）；kind: 'pre-restore' 的安全快照也在这里（去重后几乎不占空间）
+logs/recover.log                         # 滚动日志（最近 2000 行）
+state.json                               # 运行状态与守护节流
+```
+
+**迁移（`POST /datadir`）**：把数据目录整体复制到新路径，返回 `{ ok, from, to, copied, bytes, oldKept, restartRequired }`。
+
+- 旧目录**不删**（`oldKept: true`），确认新目录可用后由用户手工清理；
+- 新路径**重启 Host 后生效**（`restartRequired: true`）；
+- 拒绝把数据目录放进 `~/.dsh` 之内；目标位置已有同名条目时拒绝，不覆盖。
+
+**为什么建议放到另一块盘**：整盘故障、或整用户目录级删除（重装系统、清空 HOME、误删整棵目录）时，同盘的"备份"会跟着一起没；把数据目录挪到另一块物理盘或另一台机器，灾备才真正成立。
+
+云端 `<remote.root>`（相对远端 `$HOME`）：
+
+```
+store/<ab>/<sha256>.dcr                  # AES-256-GCM 加密 blob
+snapshots/<id>.json                      # 清单（明文元数据，内容加密）
+```
+
+快照 id：`snap-YYYYMMDD-HHMMSS`（本机时间）。
+
+---
+
+## 4. 清单 schema（`version: 1`）
+
+```json
+{
+  "version": 1,
+  "id": "snap-20261203-220000",
+  "kind": "auto",
+  "createdAt": "2026-12-03T22:00:03.120+08:00",
+  "createdAtMs": 1796300403120,
+  "host": "w",
+  "dshHome": "C:\\Users\\25639\\.dsh",
+  "profile": "desktop",
+  "scopes": ["sessions", "storages", "profilesConfig", "rootFiles"],
+  "stats": { "files": 261, "bytes": 556000000, "sessions": 248, "workspaces": 38,
+             "plugins": 16, "bundles": 6, "tasks": 9 },
+  "encryption": { "enabled": true, "kdf": "scrypt", "salt": "<base64>", "N": 32768, "r": 8, "p": 1 },
+  "files": [ { "p": "sessions/<ws>/<sid>/session.v4.jsonl.zstd", "h": "<sha256 hex>", "s": 12345, "m": 1796300000 } ],
+  "totals": { "newBlobs": 12, "reusedBlobs": 249, "uploadedBytes": 8123456 }
+}
+```
+
+- `p` 相对 `dshHome`，正斜杠；`h` 为内容 sha256；`s` 字节数；`m` mtime（epoch 秒）。
+- 快照构建时对每个文件**只读一次**：写入 blob 的字节就是被哈希的字节，`h` 与 blob 内容必然一致
+  （运行中的会话在追加写入，分两次读会出现“哈希对应 A、内容却是 B”的坏条目）。
+- 读文件期间发现大小变化，会再读一次取稳定视图，并计入 `totals.volatile`；
+  读不了的文件（被独占锁、刚好被删）记进 `skipped` 并继续，不让单个文件毁掉整份快照。
+- `encryption.enabled` 表示**该快照的 blob 在云端是否加密**；本地副本永远不明文加密。
+- 清单本身明文（含路径），便于不解密就列出云端条目；内容（会话正文、凭据）是密文。文档需写明这一取舍。
+
+**SnapshotMeta（UI 列表项，两处列表共用）**：
+
+```json
+{ "id": "snap-...", "kind": "auto|manual", "createdAt": "ISO", "createdAtMs": 1796300403120,
+  "files": 261, "bytes": 556000000, "sessions": 248, "workspaces": 38, "plugins": 16,
+  "bundles": 6, "tasks": 9, "scopes": ["sessions", "..."],
+  "encrypted": true, "uploaded": true, "uploadedAt": "ISO|null", "source": "local|cloud",
+  "volatile": 0, "skipped": 0 }
+```
+
+---
+
+## 5. HTTP API（`127.0.0.1:<port>`，CORS `*`）
+
+统一错误形状：HTTP 4xx/5xx + `{ "ok": false, "error": "人类可读原因" }`。
+成功一律 `{ "ok": true, ... }`。可选请求头 `x-recover-token`（仅当 config.token 非空）。
+
+| 方法 | 路径 | 请求体 | 响应要点 |
+|---|---|---|---|
+| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, config, serverTime }` |
+| GET | `/config` | — | `{ ok, config }`（脱敏） |
+| PUT | `/config` | 部分 config | `{ ok, config }`（脱敏） |
+| GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
+| POST | `/backup` | `{ kind?:'manual', upload?:boolean }` | `{ ok, jobId }`；已有任务时 409 |
+| POST | `/snapshots/delete` | `{ id, where:'local'\|'cloud'\|'both' }` | `{ ok, deleted:{local,cloud} }` |
+| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string }` | `{ ok, jobId }` |
+| GET | `/job` | — | `{ ok, job:Job \| null }` |
+| POST | `/materialize` | `{ id, outPath?:string }` | `{ ok, path, bytes }`（本地 blob 重组为明文 tar.gz） |
+| GET | `/keypair` | — | `{ ok, publicKey, fingerprint }` |
+| POST | `/keypair/rotate` | — | `{ ok, publicKey, fingerprint }` |
+| POST | `/remote/test` | `{ remote?:object }` | `{ ok, latencyMs, remoteRoot, writable, freeBytes, sftpVersion }` |
+| GET | `/logs?lines=200` | — | `{ ok, lines:[string] }` |
+| POST | `/datadir` | `{ path:string }` | `{ ok, from, to, copied, bytes, oldKept, restartRequired }`；目标在 `~/.dsh` 内、或目标已有同名条目时 4xx |
+
+**Job**：单任务槽位。
+
+```json
+{ "id": "job-...", "type": "backup|restore", "state": "running|done|failed",
+  "phase": "scan|hash|upload|manifest|prune|download|verify|extract|safety",
+  "percent": 42, "message": "上传 12/261", "startedAt": 1796300403120,
+  "finishedAt": 0, "result": {}, "error": "" }
+```
+
+`POST /restore` 的 `mode:'apply'` 必须带 `confirm:'RESTORE'`，否则 400。
+**本次交付不执行恢复**：UI 按钮存在、可发 dry-run，apply 需用户二次确认（输入 `RESTORE`）。
+
+**异常守护（`guard`）**：`GET /status` 的 `guard` 字段只承载告警信息（是否触发、最近一次告警原因与时间）；守护**不写 `~/.dsh`、不自动恢复、不自动删除**，任何恢复仍只能由 `POST /restore` 显式发起。
+
+**`POST /datadir`**：迁移的是数据目录（`local/`、`keys/`、`logs/`、`state.json`），`config.json` 留在配置根不动；旧目录保留、重启后生效（见 §3）。
+
+---
+
+## 6. 浏览器半边（`lib/client.js`）要求
+
+模块外壳与本地其它插件一致：
+
+```js
+window.__ModuleLoader__.load({ id: "dsh-cloud-recover", factory: (require) => { /* ... */ return module.exports } })
+```
+
+页面后端的基址写死在浏览器半边（`http://127.0.0.1:39070`）。改 `config.port` 时必须同步改
+`lib/client.js` 的 `PANEL` 常量，否则页面读不到数据源；默认保持 39070 即可。
+
+注册（与 `D:\\Program\\QQ-Bot-Class\\dsh-bot\\plugin\\lib\\client.js:1017-1026` 同形）：
+
+```js
+exports.inject = ["slots"]
+exports.apply = function (ctx) {
+  ctx.slots.inject("sidebar.panellist", function () {
+    const off = ctx.slots.register({ name: "sidebar.panellist", id: "cloud-recover", order: 118, label: function () { return "云端备份" } }, SidebarIcon)
+    return function () { off() }
+  })
+  ctx.slots.inject("main", function () {
+    const off = ctx.slots.register({ name: "main", key: "cloud-recover", order: 118, label: function () { return "云端备份" } }, CloudRecoverPage)
+    return function () { off() }
+  })
+}
+```
+
+页面（单页 + 分段）必须包含：
+
+1. **概览**：下次自动备份时间、上次快照（类型/时间/大小）、本地快照数与占用、云端连接状态、当前任务进度条。
+2. **手动备份按钮**：`POST /backup {kind:'manual'}`，running 时禁用并显示阶段与百分比（轮询 `GET /job` 1s）。
+3. **快照列表**：本地 + 云端两张表，列 = 时间、类型(auto/manual)、会话数、工作区、插件数、任务数、大小、加密、操作（下载校验 `dry-run` / 恢复 / 删除）。云端不可达时展示 `cloudError` 而不是空表。
+4. **设置**：自动备份时间(`time`)、开关、补跑、本地/云端保留条数、上传开关、内容集开关（含附件/皮肤/密钥/凭据）、远端 host/port/user/认证方式/密钥路径或密码/远端目录、加密开关与口令、密钥公钥展示与轮换、“测试连接”按钮（`POST /remote/test`）、保存（`PUT /config`）。
+5. **恢复区**：说明本次交付未执行恢复；`dry-run` 按钮；`apply` 需勾选确认框 + 输入 `RESTORE` 才可点，点击前弹出二次确认文案。
+6. **日志尾巴**：`GET /logs?lines=120`，可暂停刷新。
+
+样式与宿主一致：内联样式 + `var(--dsw-alias-*)` 变量（参考 qq-bridge 的 `T` 表），
+不注入 `<style>`；页面容器 `overflow:auto`、`maxWidth: 860`。
+
+---
+
+## 7. 硬约束
+
+- 控制 API 只监听 `127.0.0.1`；不得对外暴露。
+- 任何 `apply` 恢复前必须先落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重），
+  其结果 id 回给调用方；并把 manifest 的 `files[].p` 限制在 `dshHome` 之内（拒绝 `..` 与绝对路径）。
+- `apply` 只覆盖快照里出现的路径，**不删除**当前多余文件。
+- 上传必须跳过远端已存在 blob（SFTP stat），保证增量。
+- 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
+- 不读取、不依赖任何其它插件的内部状态；不修改参考实现 `D:/Program/QQ-Bot-Class/dsh-bot/plugin`。

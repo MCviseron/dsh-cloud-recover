@@ -1,0 +1,14 @@
+# dsh-cloud-recover bundle patch — inserts the Host half into the profile roster.
+# Host half: content-addressed snapshot engine, SFTP uploader, daily scheduler,
+# loopback control API consumed by the browser half.
+# Browser half: sidebar button + first-level page (snapshot lists, manual backup,
+# settings, one-click restore).
+- insert:
+    - id: cloud-recover
+      name: 'dsh-cloud-recover'
+      config:
+        enabled: true
+        port: 39070
+        scheduleEnabled: true
+        backupTime: '22:00'
+        uploadEnabled: true
