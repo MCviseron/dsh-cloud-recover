@@ -5,6 +5,28 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.10] — 2026-12-05
+
+**修复"同一个任务被看门狗判死后仍在跑，用户再发起一个就变成两个任务并行"的连锁故障。** 症状是恢复报一堆 `ENOENT: … .download-<sha>.part`。
+
+### 根因
+
+0.1.2 加的任务看门狗只做了一件事：把 `job.state` 改成 `failed`、释放任务槽。**它并没有中断那个循环**——旧任务继续跑、继续用同一批临时文件名，于是：
+
+- 用户再发起一次恢复 → 两个任务并行；
+- 两者对同一个 blob 用同一个 `.download-<sha>.part` → 一方的 `finally` 删掉另一方正在写的临时文件 → `ENOENT`。
+
+触发条件也很清楚：看门狗阈值 15 分钟 < 单次传输超时 30 分钟，慢链路上一次卡住的下载就会先被看门狗判死。
+
+### Fixed
+
+- **看门狗真的会中断任务**：任务带 `job.aborted` 标记，恢复/备份的所有循环每轮检查它并抛 `499`（"任务已中止"）。`cancelJob()` 与 `reapStaleJob()` 都会置位，所以"判死"之后那个循环会在一两个 blob 内退出。
+- **每次下载用独立临时文件**：`.download-<sha>-<pid>-<序号>.part`。即使两个任务同时下载同一批 blob，也不会互相删掉对方的半成品。
+- **看门狗阈值 15 → 45 分钟**：必须大于单次传输超时（30 分钟），否则一次正常的慢传输就会把任务误判为死亡。
+
+### 回归
+
+- 测试 30 → 32：`two concurrent restores do not delete each other downloads`（两个 restore 同时跑，断言两者都 0 失败、都校验通过）、`an aborted restore stops instead of running to completion`（第二轮检查时判中止，断言抛 499 且信息含"中止"）。
 ## [0.1.9] — 2026-12-05
 
 0.1.8 的 salt 修复把恢复失败数从 6970 降到 39，剩下那批是**更早期快照上传、其清单已被清理、salt 无从查证**的陈旧 blob。本版给这类"孤儿密文"一条救援通道。
@@ -204,6 +226,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.10]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.6...v0.1.7

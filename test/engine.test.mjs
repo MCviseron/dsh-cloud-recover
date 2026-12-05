@@ -489,6 +489,100 @@ test('a stale blob whose salt is lost can be re-sealed from the local file', asy
   }
 })
 
+test('two concurrent restores do not delete each other downloads', async () => {
+  const fixture = buildHome()
+  try {
+    const pass = 'pw'
+    const salt = newSalt()
+    const bodies = [Buffer.from('alpha'), Buffer.from('beta')]
+    const shas = bodies.map((body) => sha256Buffer(body))
+    const sealed = new Map(bodies.map((body) => [sha256Buffer(body), sealBuffer(deriveKey(pass, salt), body)]))
+    const manifest = {
+      version: 1, id: 'snap-concurrent', kind: 'manual', createdAt: '2026-12-05T00:00:00.000+08:00', createdAtMs: 1,
+      host: 'w', dshHome: fixture.home, profile: 'desktop', scopes: ['storages'],
+      stats: { files: 2, bytes: 9, sessions: 0, workspaces: 0, plugins: 0, bundles: 0, tasks: 0 },
+      encryption: { enabled: true, N: 32768, r: 8, p: 1, salt },
+      files: shas.map((sha, index) => ({ p: 'storages/f' + index + '.json', h: sha, s: bodies[index].length, m: 1 })),
+    }
+    const store = new LocalStore(fixture.dataDir).ensure()
+    const fake = {
+      configured: true,
+      async connect() {},
+      snapshotPath: (id) => '/fake/snapshots/' + id + '.json',
+      async readFile() { return JSON.stringify(manifest) },
+      // 故意慢一点，让两个任务的下载重叠
+      async download(remotePath, localPath) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        writeFileSync(localPath, sealed.get(remotePath.replace('/fake/', '').replace('.dcr', '')))
+      },
+      async unlink() { return true },
+      bucketIndex: async () => new Set(),
+      blobExists: async () => true,
+      blobPath: (s) => '/fake/' + s + '.dcr',
+      close() {},
+    }
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    const config = sanitise({ encryption: { enabled: true, passphrase: pass, kdfSalt: salt, knownSalts: [salt] } })
+    const options = { paths, config, store, transport: fake, id: manifest.id, where: 'cloud', mode: 'dry-run', verify: true, passphrase: pass, log: () => {} }
+    const [first, second] = await Promise.all([restoreSnapshot({ ...options }), restoreSnapshot({ ...options })])
+    assert.equal(first.missing.length, 0, '第一个任务不该因为别人清掉 .part 而失败')
+    assert.equal(second.missing.length, 0)
+    assert.equal(first.verified, 2)
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('an aborted restore stops instead of running to completion', async () => {
+  const fixture = buildHome()
+  try {
+    const pass = 'pw'
+    const salt = newSalt()
+    // 两个不同的 blob：第一轮通过、第二轮检查时已被判中止
+    const bodies = [Buffer.from('gamma'), Buffer.from('delta')]
+    const sealedMap = new Map(bodies.map((body) => [sha256Buffer(body), sealBuffer(deriveKey(pass, salt), body)]))
+    const manifest = {
+      version: 1, id: 'snap-abort', kind: 'manual', createdAt: '2026-12-05T00:00:00.000+08:00', createdAtMs: 1,
+      host: 'w', dshHome: fixture.home, profile: 'desktop', scopes: ['storages'],
+      stats: { files: 2, bytes: 10, sessions: 0, workspaces: 0, plugins: 0, bundles: 0, tasks: 0 },
+      encryption: { enabled: true, N: 32768, r: 8, p: 1, salt },
+      files: bodies.map((body, index) => ({ p: 'storages/g' + index + '.json', h: sha256Buffer(body), s: body.length, m: 1 })),
+    }
+    const store = new LocalStore(fixture.dataDir).ensure()
+    const fake = {
+      configured: true,
+      async connect() {},
+      snapshotPath: (id) => '/fake/snapshots/' + id + '.json',
+      async readFile() { return JSON.stringify(manifest) },
+      async download(remotePath, localPath) {
+        writeFileSync(localPath, sealedMap.get(remotePath.replace('/fake/', '').replace('.dcr', '')))
+      },
+      async unlink() { return true },
+      bucketIndex: async () => new Set(),
+      blobExists: async () => true,
+      blobPath: (s) => '/fake/' + s + '.dcr',
+      close() {},
+    }
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    const config = sanitise({ encryption: { enabled: true, passphrase: pass, kdfSalt: salt } })
+    let calls = 0
+    await assert.rejects(
+      () => restoreSnapshot({
+        paths, config, store, transport: fake, id: manifest.id, where: 'cloud',
+        mode: 'dry-run', verify: true, passphrase: pass, log: () => {},
+        isAborted: () => { calls += 1; return calls > 1 },
+      }),
+      (error) => {
+        assert.equal(error.status, 499)
+        assert.match(error.message, /中止/)
+        return true
+      },
+    )
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('a job stuck with no progress is reaped so the slot frees up', async () => {
   const fixture = buildHome()
   try {
