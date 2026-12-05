@@ -239,6 +239,7 @@ dsh-cloud-recover/
 - **控制面只监听 `127.0.0.1`**，不对外暴露；需要时用 `token` 再加一道 `x-recover-token`。
 - **SFTP 凭据建议用密钥**（ed25519），密码方式仅作兼容；服务器侧建议用专用账号并限制备份根权限。
 - **不要把你的云厂商 API 密钥粘进任何插件配置**——本插件只需要 SSH 登录凭据，其它密钥与它无关。
+- **0.1.8 修复了加密 salt 的跨快照不一致**：此前每份快照各自生成 KDF salt，而 blob 按内容哈希共享，引用旧 blob 的那部分会解不开（报"解密失败：口令错误或文件损坏"）。现在 salt 固定在 `encryption.kdfSalt`，并用 `encryption.knownSalts` 做多 salt 回退；**升级后无需重新上传**，重新执行恢复即可。
 
 细节见 [SECURITY.md](./SECURITY.md)。
 

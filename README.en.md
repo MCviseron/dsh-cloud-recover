@@ -247,6 +247,7 @@ More (forgotten passphrase, new machine, port conflicts, unreachable cloud, disk
 - **The control plane binds `127.0.0.1` only**; set `token` for an additional `x-recover-token` check.
 - **Prefer a key for SFTP** (ed25519); password authentication is compatibility only. On the server, use a dedicated account and keep the backup root restricted.
 - **Never paste a cloud provider API key into any plugin configuration** — this plugin only needs SSH login credentials.
+- **0.1.8 fixes a cross-snapshot KDF salt mismatch**: every snapshot used to derive its own salt while blobs are shared by content hash, so blobs referenced from an older upload could not be opened ("decrypt failed: wrong passphrase or corrupt file"). The salt now lives in `encryption.kdfSalt` with `encryption.knownSalts` providing a multi-salt fallback; **no re-upload is needed** after upgrading — just run the restore again.
 
 Details in [SECURITY.md](./SECURITY.md).
 

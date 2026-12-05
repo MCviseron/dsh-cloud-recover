@@ -73,7 +73,9 @@ dsh-cloud-recover/
   encryption: {
     enabled: true,               // 云端内容加密（本地始终明文）
     passphrase: '',              // 存于本机 config.json（0600），文档需明示
-    passphraseEnv: ''            // 非空则优先读环境变量
+    passphraseEnv: '',           // 非空则优先读环境变量
+    kdfSalt: '',                 // 首次加密上传时生成并写入；此后所有快照共用（跨快照必须稳定，见 §7）
+    knownSalts: []               // 见过的全部 salt（持久化记忆）：多 salt 回退解密用，见 §7
   },
   dshHome: '',                   // 空 = process.env.DSH_HOME ?? ~/.dsh
   dataDir: '',                   // 空 = %USERPROFILE%/dsh-cloud-recover（刻意不在 ~/.dsh 内）；可迁到别的盘，见 §3
@@ -299,4 +301,11 @@ exports.apply = function (ctx) {
   一次（覆盖"DSH 没开、期间已过期"的情况），之后心跳每 5 分钟试一次。
 - 旧配置键 `blobCacheTtlMinutes` 必须自动迁移到 `blobCacheTtlHours`（`ceil(分钟 / 60)`，最小 1），
   迁移后删除旧键；用户无需手动改配置。
+- 加密参数必须**跨快照稳定**：`encryption.kdfSalt` 在首次加密上传时生成并写入配置，此后所有快照共用同一个
+  salt，每份清单也记录同一个值。原因是 blob 按内容哈希**共享**——后一份快照引用前一份已上传的 blob 时，若清单
+  只记自己的 salt，那些旧 blob 就解不开。0.1.7 及之前每份快照各自 `newSalt()`，正是"恢复时报解密失败"的成因。
+- 恢复必须支持**多 salt 回退**：以清单自己的 salt 优先，再依次尝试所有已知 salt（`encryption.knownSalts`
+  加上本地与云端清单里出现过的 salt）；用历史 salt 解开的 blob 计入恢复结果的 `legacyBlobs`，并在日志里注明。
+- salt 记忆必须持久化：`encryption.knownSalts` 记录所有见过的 salt 并写回配置——老清单迟早会被保留策略清掉，
+  届时只能靠这份记忆解开仍在被引用的老 blob。
 - 不读取、不依赖任何其它插件的内部状态；不修改参考实现 `D:/Program/QQ-Bot-Class/dsh-bot/plugin`。

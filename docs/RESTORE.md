@@ -175,7 +175,8 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 
 | 现象 | 原因 | 处置 |
 | --- | --- | --- |
-| dry-run 失败在 `verify` | 口令不对 / blob 损坏 / 缺 blob | 换对 `passphrase`；换更早的快照；从云端补 blob（`where: "cloud"`） |
+| dry-run 失败在 `verify`，报错含「解密失败：口令错误或文件损坏」 | 两种可能：① **口令不对**（全部 blob 都失败）；② **历史 salt 混用**（一部分成功、一部分失败，失败数常恰好等于"上次已存在、被跳过上传"的数量） | 先看成功/失败比例：全部失败就换对 `passphrase`；部分失败则升级到 0.1.8 及以上后**重新执行恢复**（会自动用历史 salt 回退），不需要重新上传 |
+| dry-run 成功但结果里 `legacyBlobs > 0` | 有 blob 是用**历史 salt** 解开的 | 属正常回退，不代表数据损坏：内容已通过 SHA-256 校验。日志里也会注明用了多少个 |
 | dry-run 失败在 `download` | 云端不可达 / 凭据失效 | 先「测试连接」；或改用本地快照 `where: "local"` |
 | apply 400 | 少了 `confirm: "RESTORE"` | 按 §3.2 带上；页面版则勾选确认框并输入 `RESTORE` |
 | apply 409（`ACTIVE_SESSIONS`） | 最近 `restoreActiveWindowMinutes` 分钟内仍有会话在写 | 等窗口过去，或确认内容可弃后带 `acknowledgeActiveSessions: true`（§3.2 闸门一） |
