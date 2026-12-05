@@ -5,6 +5,22 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.11] — 2026-12-05
+
+补上 0.1.5 欠的那半个功能：临时缓存的保留时长此前**只有配置项、没有输入框**，只能手改 `config.json`。
+
+### Added
+
+- **设置 → 存储** 新增「临时缓存保留 [__] 小时」输入框（`number`，1–720）：
+  - 值绑定 `draft.blobCacheTtlHours`，初值优先级：当前配置 → `status.config.blobCacheTtlHours` → `status.cache.ttlHours` → 1；
+  - 保存走既有 `PUT /config`；**非法值（空 / 非整数 / 越界）不发请求**，在该行下方就地报「小时数必须是 1–720 的整数」；
+  - 计入「未保存的改动」计数；
+  - 下方 hint 说明计时语义：从**最后一次使用**起算，所以「校验完放两天再恢复」不会重下。
+- 原有的只读说明行保持不变，继续显示当前占用与生效值。
+
+### 说明
+
+0.1.5 引入 `blobCacheTtlHours` 时我只做了配置项 + 只读显示，用户仍然只能改文件——这不是「可设置」。本版把控件补齐。
 ## [0.1.10] — 2026-12-05
 
 **修复"同一个任务被看门狗判死后仍在跑，用户再发起一个就变成两个任务并行"的连锁故障。** 症状是恢复报一堆 `ENOENT: … .download-<sha>.part`。
@@ -226,6 +242,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.11]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.7...v0.1.8
