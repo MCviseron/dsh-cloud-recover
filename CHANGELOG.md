@@ -5,6 +5,28 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.7] — 2026-12-05
+
+临时缓存回收改用**小时**为单位，并把 TTL 的计时起点从"下载完成"改成"最后一次使用"。
+
+### Changed
+
+- **配置键改名并改成小时**：`blobCacheTtlMinutes` → **`blobCacheTtlHours`**，默认 **1**，范围 **1–720**（30 天）。
+  旧配置无需手动修改：`blobCacheTtlMinutes` 会按 `ceil(minutes / 60)`、最小 1 自动迁移到小时，旧键随后删除。
+- **TTL 从"最后一次使用"起算**：读命中（校验或恢复时从本地库取到该 blob）会把它的 mtime 刷新到当前，节流 60 秒避免一次校验上万文件写两万次 mtime。因此"校验完放两小时再恢复"不会被判过期。
+- `GET /status` 的 `cache.ttlMinutes` → **`cache.ttlHours`**；侧栏文案改为「最后一次使用后闲置 N 小时后自动清理」，并在旧宿主只给 `ttlMinutes` 时按 `ttlMinutes / 60` 四舍五入兜底。
+
+### Added
+
+- **第三条保护：下载进行中整轮跳过**。本地库存在 `.download-*.part` 时不做任何清理，避免在传输旁边做删除动作。
+
+### 关于"大文件下载超过 TTL 会不会损坏"（FAQ 已收录）
+
+不会，有四层保护：传输中的数据在 `.download-<sha>.part` 且所有列举都跳过 `.part`；blob 文件只在下载完成 + 解密 + SHA-256 校验通过后才出现；mtime 是写入时刻，传多久都不显旧；任务运行与下载进行中都会整轮跳过。真正的硬限制是**单次传输超时 30 分钟**（单个 blob 超时会被中断重试）。
+
+### 回归
+
+- 测试 25 → 27：`TTL is configured in hours and old minute configs migrate upward`（默认值、上下限、旧键迁移）、`reading a blob refreshes its idle clock, and in-flight downloads block the sweep`（touch 后不清、`.part` 存在时判定为在途、过期后才清）。
 ## [0.1.6] — 2026-12-05
 
 **0.1.4 与 0.1.5 在 DSH 里加载失败，本版修复。** 如果你装过这两版，插件会显示为不可用（控制 API 不监听、侧栏读不到数据），请升级到 0.1.6 并重启 DSH。
@@ -140,6 +162,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.7]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.3...v0.1.4

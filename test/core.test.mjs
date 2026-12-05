@@ -152,6 +152,48 @@ test('list sidecar drops the file table but keeps what rows need', () => {
   assert.ok(metaSize < fullSize * 0.01, '旁路文件应小于完整清单的 1%（实测 ' + metaSize + ' vs ' + fullSize + ' 字节）')
 })
 
+test('TTL is configured in hours and old minute configs migrate upward', () => {
+  assert.equal(sanitise({}).blobCacheTtlHours, 1, '默认 1 小时')
+  assert.equal(sanitise({ blobCacheTtlHours: 12 }).blobCacheTtlHours, 12)
+  assert.equal(sanitise({ blobCacheTtlHours: 0 }).blobCacheTtlHours, 1, '下限 1 小时')
+  assert.equal(sanitise({ blobCacheTtlHours: 9999 }).blobCacheTtlHours, 720, '上限 720 小时')
+  // 旧配置（矿钟）向上取整迁移
+  assert.equal(sanitise({ blobCacheTtlMinutes: 90 }).blobCacheTtlHours, 2)
+  assert.equal(sanitise({ blobCacheTtlMinutes: 5 }).blobCacheTtlHours, 1)
+  assert.equal(sanitise({ blobCacheTtlMinutes: 90 }).blobCacheTtlMinutes, undefined, '旧键不保留')
+})
+
+test('reading a blob refreshes its idle clock, and in-flight downloads block the sweep', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dcr-touch-'))
+  try {
+    const store = new LocalStore(dir).ensure()
+    const file = join(dir, 'src')
+    writeFileSync(file, 'cached blob')
+    const sha = sha256Buffer(Buffer.from('cached blob'))
+    store.putBlob(sha, file)
+    const old = new Date(Date.now() - 5 * 3600 * 1000)
+    utimesSync(store.blobPath(sha), old, old)
+    assert.equal(store.temporaryBlobs().length, 1)
+
+    // 读一次 = 用过 → 空闲计时重置，不该再被当成过期
+    store.touchBlob(sha)
+    assert.equal(store.sweepTemporary({ olderThanMs: 3600000 }).deleted, 0)
+    assert.ok(store.hasBlob(sha))
+
+    // 有正在下载的临时文件时，engine 层会整轮跳过（这里验证判定本身）
+    writeFileSync(join(store.storeDir, '.download-abc.part'), 'partial')
+    assert.equal(store.hasInFlightDownload(), true)
+    rmSync(join(store.storeDir, '.download-abc.part'))
+    assert.equal(store.hasInFlightDownload(), false)
+
+    // 再等过了 TTL 就该清掉
+    utimesSync(store.blobPath(sha), old, old)
+    assert.equal(store.sweepTemporary({ olderThanMs: 3600000 }).deleted, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('temporary blobs are swept only when unreferenced AND past the TTL', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dcr-sweep-'))
   try {

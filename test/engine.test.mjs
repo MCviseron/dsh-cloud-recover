@@ -368,7 +368,7 @@ test('temporary-blob sweep skips while a job runs, and reports cache usage', () 
 
     const stats = engine.cacheStats()
     assert.equal(stats.temporaryBlobs, 1, '状态里能看到临时占用')
-    assert.equal(stats.ttlMinutes, 60)
+    assert.equal(stats.ttlHours, 1)
 
     engine.job = { state: 'running' }
     const skipped = engine.sweepTemporaryBlobs()

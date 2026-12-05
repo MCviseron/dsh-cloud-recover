@@ -48,7 +48,7 @@ dsh-cloud-recover/
   localRetention: 14,            // 本地快照保留条数
   cloudRetention: 30,            // 云端快照保留条数
   uploadEnabled: true,           // 生成快照后是否上传云端
-  blobCacheTtlMinutes: 60,       // 临时 blob 缓存 TTL（分钟，范围 5–10080）：无本地快照引用的下载内容闲置多久后清理
+  blobCacheTtlHours: 1,          // 临时 blob 缓存 TTL（小时，范围 1–720）：无本地快照引用的下载内容闲置多久后清理；旧键 blobCacheTtlMinutes 自动按 ceil(分钟/60)、最小 1 迁移
   emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
   restoreActiveWindowMinutes: 10,  // apply 闸门一的时间窗口（分钟）
   scopes: {                      // 内容集（默认=精简核心）
@@ -182,7 +182,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 | 方法 | 路径 | 请求体 | 响应要点 |
 |---|---|---|---|
-| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlMinutes, lastSweepAt }, config, serverTime }` |
+| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlHours, lastSweepAt }, config, serverTime }` |
 | GET | `/config` | — | `{ ok, config }`（脱敏） |
 | PUT | `/config` | 部分 config | `{ ok, config }`（脱敏） |
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
@@ -291,8 +291,12 @@ exports.apply = function (ctx) {
   闸门不通过时不得触碰 `dshHome`。
 - 运行中的任务必须可被 `POST /job/cancel` 中止（`Job.state: 'cancelled'`），中止后立即释放单任务槽。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
-- 临时 blob 清理（`blobCacheTtlMinutes`，默认 60，范围 5–10080）只有三条边界：只处理 `local/store` 下
-  **未被任何本地清单引用**的过期 blob；有任务在跑时整体跳过（那些 blob 可能正被读取）；未超过 TTL 的不动。
-  `local/snapshots/`、`pre-restore` 快照与云端归档**永不**因此被删。触发时机：启动时立即补扫一次
-  （覆盖"DSH 没开、期间已过期"的情况），之后心跳每 5 分钟试一次。
+- 临时 blob 清理（`blobCacheTtlHours`，单位小时，默认 1，范围 1–720）有三类保护，任一成立就整轮跳过：
+  **有任务在运行**（blob 可能正被读取）、**本地库存在 `.download-*.part`**（有下载正在进行）、**未超过 TTL**。
+  只处理 `local/store` 下**未被任何本地清单引用**的过期 blob。TTL 从**最后一次使用**起算，而不是从下载完成
+  起算：校验或恢复时从本地库读到某个 blob 会把它的 mtime 刷新到当前，所以"校验完放几小时再恢复"不会被
+  当成过期。`local/snapshots/`、`pre-restore` 快照与云端归档**永不**因此被删。触发时机：启动时立即补扫
+  一次（覆盖"DSH 没开、期间已过期"的情况），之后心跳每 5 分钟试一次。
+- 旧配置键 `blobCacheTtlMinutes` 必须自动迁移到 `blobCacheTtlHours`（`ceil(分钟 / 60)`，最小 1），
+  迁移后删除旧键；用户无需手动改配置。
 - 不读取、不依赖任何其它插件的内部状态；不修改参考实现 `D:/Program/QQ-Bot-Class/dsh-bot/plugin`。
