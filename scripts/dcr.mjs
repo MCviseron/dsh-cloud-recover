@@ -6,6 +6,7 @@
  *   dsh-cloud-recover backup [--no-upload]
  *   dsh-cloud-recover verify --id <snapshot> [--where cloud|local]
  *   dsh-cloud-recover restore --id <snapshot> --apply --yes
+ *   dsh-cloud-recover repair --id <snapshot> [--apply] [--older-than <ISO 时间>]
  *   dsh-cloud-recover materialize --id <snapshot> [--out file.tar.gz]
  *   dsh-cloud-recover logs [--lines 200]
  *
@@ -90,6 +91,10 @@ const HELP = `dsh-cloud-recover — ~/.dsh 快照备份与恢复（DSH 未启动
                                必须同时给 --yes 才会执行。
                                若有会话在最近 N 分钟内仍在写入，服务端会拒绝（409），
                                确认要覆盖时加 --acknowledge-active
+  repair --id <快照> [--apply] [--older-than <ISO>]
+                               修复"用失传 salt 封住的"云端 blob：用本机文件内容
+                               重新加密覆盖。默认 dry-run；--older-than 限定只检查
+                               某个时刻之前上传的 blob（大幅加速）
   materialize --id <快照> [--out <file.tar.gz>]
                                把快照重组成可直接解开的 tar.gz
   logs [--lines 200]           打印插件日志尾部
@@ -165,6 +170,25 @@ async function main() {
     const result = await waitJob(engine, true)
     console.log(JSON.stringify(result, null, 2))
     if (apply) console.log('\n回填完成，请完全退出并重启 DSH。')
+    return
+  }
+
+  if (command === 'repair') {
+    if (!flags.id) throw new Error('repair 需要 --id <快照 id>')
+    const olderThanMs = flags['older-than'] ? Date.parse(String(flags['older-than'])) : 0
+    const mode = flags.apply ? 'apply' : 'dry-run'
+    const job = engine.startRepair({
+      id: flags.id,
+      where: flags.where ?? 'cloud',
+      mode,
+      olderThanMs: Number.isFinite(olderThanMs) ? olderThanMs : 0,
+    })
+    const result = await waitJob(engine, job)
+    console.log('检查 ' + result.checked + ' 个 blob，损坏 ' + result.broken.length +
+      '，已修复 ' + result.repaired.length + '，无法修复 ' + result.unrepairable.length)
+    for (const line of result.unrepairable.slice(0, 20)) console.log('  无法修复：' + line)
+    if (mode !== 'apply') console.log('这是 dry-run；确认后加 --apply 才会覆盖云端 blob。')
+    engine.closeSharedTransport()
     return
   }
 

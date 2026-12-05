@@ -5,6 +5,29 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.9] — 2026-12-05
+
+0.1.8 的 salt 修复把恢复失败数从 6970 降到 39，剩下那批是**更早期快照上传、其清单已被清理、salt 无从查证**的陈旧 blob。本版给这类"孤儿密文"一条救援通道。
+
+### Added
+
+- **`POST /repair` 与 CLI `repair`**：对指定快照，找出**用已知 salt 都解不开**的云端 blob，用**本机文件内容**（清单里记的路径，且要求内容哈希仍等于该 blob 的哈希）按当前密钥重新加密并覆盖。
+  - 默认 `dry-run`，只报告不动云端；`mode: "apply"` / `--apply` 才真正覆盖。
+  - `olderThanMs` / `--older-than`：只检查某个时刻之前上传的 blob。用一次 readdir 拿到全量 mtime，避免逐个 `stat`（8000 次 stat 要几分钟）。
+  - 覆盖之后新老清单都能读到：新清单用自己的 salt，老清单靠多 salt 回退。
+  - 无法修复的会如实列出（本机文件已改、或内容哈希不再匹配）。
+
+### Fixed
+
+- **上传覆盖会失败**：SFTP v3 的 `rename` 不允许覆盖已存在目标（返回 Failure）。`upload()` 现在遇到这种情况会先删目标再重试一次 rename——正常上传不受影响，但"覆盖修复"必须依赖它。
+
+### 实战结果
+
+对真实云端跑了一次修复：筛出 40 个陈旧 blob，全部用本机文件重新加密覆盖，随后逐个下载解密 + SHA-256 校验 **40/40 通过**。
+
+### 回归
+
+- 测试 29 → 30：`a stale blob whose salt is lost can be re-sealed from the local file`（dry-run 不得改动云端；apply 后上传的密文必须能用当前密钥解开且哈希一致）。
 ## [0.1.8] — 2026-12-05
 
 **修复一个会让云端备份无法恢复的加密设计缺陷。** 若你恢复时见过 `解密失败：口令错误或文件损坏`（部分 blob 成功、部分失败），升级到本版后**直接重新执行恢复即可，不需要重新上传**。
@@ -181,6 +204,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.9]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.5...v0.1.6

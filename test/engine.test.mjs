@@ -10,7 +10,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { sanitise } from '../lib/config.js'
-import { deriveKey, newSalt, sealBuffer, sha256Buffer } from '../lib/crypto.js'
+import { deriveKey, newSalt, openBuffer, sealBuffer, sha256Buffer } from '../lib/crypto.js'
+import { repairCloudBlobs } from '../lib/repair.js'
 import { Engine } from '../lib/engine.js'
 import { ensureDownloadSpace, missingDownloadBytes, restoreSnapshot } from '../lib/restore.js'
 import { LocalStore } from '../lib/store.js'
@@ -427,6 +428,62 @@ test('a blob sealed under an older salt is recovered by the fallback key ring', 
     assert.equal(withFallback.missing.length, 0, '带上历史 salt 就能解开')
     assert.equal(withFallback.verified, 1)
     assert.equal(withFallback.legacyBlobs, 1, '统计里标出用了历史 salt')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a stale blob whose salt is lost can be re-sealed from the local file', async () => {
+  const fixture = buildHome()
+  try {
+    const pass = 'pw'
+    const lostSalt = newSalt()
+    const nowSalt = newSalt()
+    const body = Buffer.from('file content that still exists locally')
+    const sha = sha256Buffer(body)
+    const relative = 'storages/keep.json'
+    const sealed = sealBuffer(deriveKey(pass, lostSalt), body)
+    const manifest = {
+      version: 1, id: 'snap-repair', kind: 'manual', createdAt: '2026-12-05T00:00:00.000+08:00', createdAtMs: 1,
+      host: 'w', dshHome: fixture.home, profile: 'desktop', scopes: ['storages'],
+      stats: { files: 1, bytes: body.length, sessions: 0, workspaces: 0, plugins: 0, bundles: 0, tasks: 0 },
+      encryption: { enabled: true, N: 32768, r: 8, p: 1, salt: nowSalt },
+      files: [{ p: relative, h: sha, s: body.length, m: 1 }],
+    }
+    writeFileSync(join(fixture.home, relative), body)
+    const store = new LocalStore(fixture.dataDir).ensure()
+    let uploaded = null
+    const fake = {
+      configured: true,
+      async connect() {},
+      snapshotPath: (id) => '/fake/snapshots/' + id + '.json',
+      async readFile() { return JSON.stringify(manifest) },
+      async download(remotePath, localPath) { writeFileSync(localPath, sealed) },
+      async stat() { return { size: sealed.length, mtime: 1 } },
+      async upload(localPath, remotePath) {
+        // 修复函数返回前会清掉暂存目录，所以这里先把字节读出来
+        uploaded = { bytes: readFileSync(localPath), remotePath }
+        return remotePath
+      },
+      async unlink() { return true },
+      bucketIndex: async () => new Set(),
+      blobExists: async () => true,
+      blobPath: (s) => '/fake/' + s + '.dcr',
+      close() {},
+    }
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    const config = sanitise({ encryption: { enabled: true, passphrase: pass, kdfSalt: nowSalt, knownSalts: [nowSalt] } })
+
+    const dry = await repairCloudBlobs({ paths, config, store, transport: fake, id: manifest.id, where: 'cloud', mode: 'dry-run', passphrase: pass, log: () => {} })
+    assert.equal(dry.broken.length, 1, '失传 salt 的 blob 应被认定为损坏')
+    assert.equal(dry.repaired.length, 0, 'dry-run 不得改动云端')
+    assert.equal(uploaded, null)
+
+    const applied = await repairCloudBlobs({ paths, config, store, transport: fake, id: manifest.id, where: 'cloud', mode: 'apply', passphrase: pass, log: () => {} })
+    assert.equal(applied.repaired.length, 1)
+    assert.ok(uploaded, '必须真的重新上传')
+    // 覆盖上去的必须是"当前密钥能解开、内容与哈希一致"的密文
+    assert.equal(sha256Buffer(openBuffer(deriveKey(pass, nowSalt), uploaded.bytes)), sha)
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }
