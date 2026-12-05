@@ -5,6 +5,25 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.8] — 2026-12-05
+
+**修复一个会让云端备份无法恢复的加密设计缺陷。** 若你恢复时见过 `解密失败：口令错误或文件损坏`（部分 blob 成功、部分失败），升级到本版后**直接重新执行恢复即可，不需要重新上传**。
+
+### 根因
+
+每份快照各自 `newSalt()` 生成 KDF salt，而 blob 是**按内容哈希共享**的：后一份快照上传时，"已存在"的 blob 会被跳过（保持它们原来的加密），但新清单只记录自己的 salt。于是用新清单恢复时，用新 salt 派生密钥去解旧 salt 封的 blob → 解不开。
+
+实测现场：某次恢复 8351 个 blob，6970 个失败、1381 个成功——而 1381 恰好等于"本次新上传"的数量，6970 恰好等于"因已存在被跳过"的数量。
+
+### Fixed
+
+- **固定 KDF salt**：`encryption.kdfSalt` 在首次加密上传时生成并写入配置，此后所有快照共用同一个 salt（每份清单也记同一个值），使"内容共享 + 加密"重新自洽。
+- **多 salt 回退解密**：恢复时以清单自带 salt 优先，失败则依次尝试所有已知 salt（配置里的 `knownSalts` + 本地与云端清单中的 salt）。用了历史 salt 的 blob 计入结果的 `legacyBlobs`，并在日志注明。
+- **salt 记忆持久化**：`encryption.knownSalts` 记录所有见过的 salt 并写入配置。老清单迟早会被保留策略清掉，届时要靠这份记忆才能解开仍在被引用的老 blob。
+
+### 回归
+
+- 测试 27 → 29：`the KDF salt is generated once and then reused across snapshots`、`a blob sealed under an older salt is recovered by the fallback key ring`（造一个用旧 salt 封的 blob + 声称新 salt 的清单：不带回退必然失败，带上回退解开且 `legacyBlobs=1`）。
 ## [0.1.7] — 2026-12-05
 
 临时缓存回收改用**小时**为单位，并把 TTL 的计时起点从"下载完成"改成"最后一次使用"。
@@ -162,6 +181,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.8]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.4...v0.1.5

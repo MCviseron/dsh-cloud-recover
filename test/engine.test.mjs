@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { sanitise } from '../lib/config.js'
-import { sha256Buffer } from '../lib/crypto.js'
+import { deriveKey, newSalt, sealBuffer, sha256Buffer } from '../lib/crypto.js'
 import { Engine } from '../lib/engine.js'
 import { ensureDownloadSpace, missingDownloadBytes, restoreSnapshot } from '../lib/restore.js'
 import { LocalStore } from '../lib/store.js'
@@ -380,6 +380,53 @@ test('temporary-blob sweep skips while a job runs, and reports cache usage', () 
     assert.equal(swept.deleted, 1)
     assert.equal(store.hasBlob(sha), false, '空闲后按 TTL 清掉')
     assert.equal(store.listManifests().length, 1, '本地快照仍在')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a blob sealed under an older salt is recovered by the fallback key ring', async () => {
+  const fixture = buildHome()
+  try {
+    const pass = 'correct horse battery staple'
+    const saltOld = newSalt()
+    const saltNew = newSalt()
+    const body = Buffer.from('legacy blob content')
+    const sha = sha256Buffer(body)
+    const sealed = sealBuffer(deriveKey(pass, saltOld), body)
+    const manifest = {
+      version: 1, id: 'snap-legacy', kind: 'manual',
+      createdAt: '2026-12-05T00:00:00.000+08:00', createdAtMs: 1, host: 'w',
+      dshHome: fixture.home, profile: 'desktop', scopes: ['storages'],
+      stats: { files: 1, bytes: body.length, sessions: 0, workspaces: 0, plugins: 0, bundles: 0, tasks: 0 },
+      encryption: { enabled: true, N: 32768, r: 8, p: 1, salt: saltNew },
+      files: [{ p: 'storages/legacy.json', h: sha, s: body.length, m: 1 }],
+    }
+    const store = new LocalStore(fixture.dataDir).ensure()
+    const fake = {
+      configured: true,
+      async connect() {},
+      snapshotPath: (id) => '/fake/snapshots/' + id + '.json',
+      async readFile() { return JSON.stringify(manifest) },
+      async download(remotePath, localPath) { writeFileSync(localPath, sealed) },
+      async unlink() { return true },
+      bucketIndex: async () => new Set(),
+      blobExists: async () => true,
+      blobPath: (s) => '/fake/' + s + '.dcr',
+      close() {},
+    }
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    const withPass = sanitise({ encryption: { enabled: true, passphrase: pass, kdfSalt: '' } })
+    const base0 = { paths, config: withPass, store, transport: fake, id: manifest.id, where: 'cloud', mode: 'dry-run', verify: true, passphrase: pass, log: () => {} }
+
+    const withoutFallback = await restoreSnapshot({ ...base0 })
+    assert.equal(withoutFallback.missing.length, 1, '只拿清单自己的 salt 解不开历史 blob')
+    assert.match(withoutFallback.missing[0], /解密失败/)
+
+    const withFallback = await restoreSnapshot({ ...base0, extraSalts: [saltOld] })
+    assert.equal(withFallback.missing.length, 0, '带上历史 salt 就能解开')
+    assert.equal(withFallback.verified, 1)
+    assert.equal(withFallback.legacyBlobs, 1, '统计里标出用了历史 salt')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }

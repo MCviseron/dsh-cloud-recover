@@ -11,7 +11,7 @@ import { safeJoin, snapshotId, isoLocal } from '../lib/util.js'
 import { writeTarGz } from '../lib/tar.js'
 import { LocalStore } from '../lib/store.js'
 import { Scheduler } from '../lib/scheduler.js'
-import { metaOf } from '../lib/archive.js'
+import { ensureKdfSalt, metaOf } from '../lib/archive.js'
 import { classifySnapshotFile } from '../lib/transport.js'
 
 test('safeJoin refuses escapes', () => {
@@ -123,6 +123,18 @@ test('scheduler never starts a second run while one is still in flight', async (
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('the KDF salt is generated once and then reused across snapshots', () => {
+  const config = sanitise({})
+  assert.equal(config.encryption.kdfSalt, '', '默认没有 salt')
+  const first = ensureKdfSalt(config)
+  assert.ok(first && first.length > 10)
+  assert.equal(config.encryption.kdfSalt, first)
+  assert.equal(ensureKdfSalt(config), first, '第二次必须复用同一个 salt（否则共享 blob 解不开）')
+  assert.equal(ensureKdfSalt(sanitise({ encryption: { kdfSalt: 'fixed-salt' } })), 'fixed-salt')
+  // 生成的 salt 必须同时进 knownSalts，否则清单被清理后就解不开老 blob
+  assert.deepEqual(config.encryption.knownSalts, [first])
 })
 
 test('snapshot files are classified without producing duplicate rows', () => {
