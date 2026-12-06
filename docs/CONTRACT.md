@@ -50,7 +50,8 @@ dsh-cloud-recover/
   uploadEnabled: true,           // 生成快照后是否上传云端
   blobCacheTtlHours: 1,          // 临时 blob 缓存 TTL（小时，范围 1–720）：无本地快照引用的下载内容闲置多久后清理；旧键 blobCacheTtlMinutes 自动按 ceil(分钟/60)、最小 1 迁移
   emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
-  restoreActiveWindowMinutes: 10,  // apply 闸门一的时间窗口（分钟）
+  restoreActiveWindowMinutes: 10,  // apply 时统计"近期写入会话数"的窗口（分钟）：只回填 liveSessions 作提示，不再拦截
+  restartExePath: '',            // 重启 DSH 用的可执行文件路径；空则自动推断（见 §5 POST /system/restart）
   scopes: {                      // 内容集（默认=精简核心）
     sessions: true,              // ~/.dsh/sessions（会话全文 .zstd）
     storages: true,              // ~/.dsh/storages（workspace.json / schedule.json / 缓存）
@@ -184,13 +185,13 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 | 方法 | 路径 | 请求体 | 响应要点 |
 |---|---|---|---|
-| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlHours, lastSweepAt }, config, serverTime }` |
+| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlHours, lastSweepAt }, restart:{ exePath, source }, config, serverTime }` |
 | GET | `/config` | — | `{ ok, config }`（脱敏） |
 | PUT | `/config` | 部分 config | `{ ok, config }`（脱敏） |
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
 | POST | `/backup` | `{ kind?:'manual', upload?:boolean }` | `{ ok, jobId }`；已有任务时 409 |
 | POST | `/snapshots/delete` | `{ id, where:'local'\|'cloud'\|'both' }` | `{ ok, deleted:{local,cloud} }` |
-| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 409 `ACTIVE_SESSIONS` / 507 `ENOSPC_PREFLIGHT`（见下） |
+| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 507 `ENOSPC_PREFLIGHT`（见下）；结果含 `liveSessions`（近期有写入的会话数，仅提示）；`acknowledgeActiveSessions` 已无作用，保留兼容 |
 | GET | `/job` | — | `{ ok, job:Job \| null }` |
 | POST | `/job/cancel` | — | `{ ok, job }`（`state` 变 `cancelled` 并释放任务槽）；没有运行中任务时 400 |
 | POST | `/repair` | `{ id, where?:'local'\|'cloud', mode?:'dry-run'\|'apply', olderThanMs?:number, passphrase?:string }` | `{ ok, jobId }`（默认 dry-run）；job 结果 `{ checked, broken:[sha], repaired:[sha], unrepairable:[string] }` |
@@ -200,6 +201,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | POST | `/remote/test` | `{ remote?:object }` | `{ ok, latencyMs, remoteRoot, writable, freeBytes, sftpVersion }` |
 | GET | `/logs?lines=200` | — | `{ ok, lines:[string] }` |
 | POST | `/datadir` | `{ path:string }` | `{ ok, from, to, copied, bytes, oldKept, restartRequired }`；目标在 `~/.dsh` 内、或目标已有同名条目时 4xx |
+| POST | `/system/restart` | `{ delaySeconds?:number }`（默认 2） | `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；推断不出可执行文件时 409 `RESTART_TARGET_UNKNOWN`（提示填配置 `restartExePath`） |
 
 **Job**：单任务槽位。`aborted` 为真表示循环收到中断信号（看门狗判死或用户取消）——只改 `state` 不置该标记时循环仍在跑，会造成两个任务并行。
 
@@ -216,17 +218,18 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 **三段式 apply**：① 预下载并校验全部 blob（**不写 `dshHome`**）→ ② 落 `kind:'pre-restore'` 快照 → ③ 纯本地回填（不再联网）。①或②失败即报错停下，`dshHome` 不动。
 
-**两道前置闸门（仅 `mode:'apply'`）**：
+**磁盘预检（仅 `mode:'apply'`）**：按清单算出**尚未在本地**的 blob 总字节，与数据目录所在卷可用空间比较并留 64 MB 余量；不够返回 **507**，报错里带「还需要下载 X MB / 只剩 Y MB」。
 
-1. **活跃会话**：检查最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件；命中则返回 **409**，`error` 文本含「检测到 N 个会话…」，请求必须带 `acknowledgeActiveSessions: true` 才继续。
-2. **磁盘空间**：按清单算出**尚未在本地**的 blob 总字节，与数据目录所在卷可用空间比较并留 64 MB 余量；不够返回 **507**，报错里带「还需要下载 X MB / 只剩 Y MB」。
+**活跃会话不再拦截（0.1.14 起）**：`apply` 仍会统计最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件，但只把数量回填为结果的 `liveSessions` 作提示——**不返回 409，也不要求用户确认**；请求体里的 `acknowledgeActiveSessions` 保留但已无作用。原因是运行中的 DSH 并不锁这些文件，真正的风险是它对**当前打开的会话**仍按旧偏移继续追加写、把刚回填的文件尾部写乱——所以正确做法是**恢复后立即重启 DSH**。
+
+**一键重启**：`POST /system/restart { delaySeconds? }` 写 `<dataDir>/restart-dsh.ps1`，以 detached + `-WindowStyle Hidden` + `windowsHide` 启动（无控制台窗口）：按 exe 路径结束相关进程 → 等待退出（上限 40 秒）→ 清 `ELECTRON_RUN_AS_NODE` → `Start-Process` 拉起 GUI；日志写 `<dataDir>/logs/restart.log`。返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；推断不出可执行文件时 409 `RESTART_TARGET_UNKNOWN`，此时填配置 `restartExePath`。
 
 **错误码**：
 
 | 状态码 | `code` | 触发 |
 |---|---|---|
-| 409 | `ACTIVE_SESSIONS` | 闸门一命中且未带 `acknowledgeActiveSessions` |
-| 507 | `ENOSPC_PREFLIGHT` | 闸门二命中（空间不足） |
+| 507 | `ENOSPC_PREFLIGHT` | 磁盘预检不通过（空间不足） |
+| 409 | `RESTART_TARGET_UNKNOWN` | `POST /system/restart` 推断不出 DSH 可执行文件，需填配置 `restartExePath` |
 | 400 | — | `apply` 缺 `confirm:'RESTORE'`；或 `POST /job/cancel` 时没有运行中任务 |
 
 **任务可中止**：`POST /job/cancel` 把运行中的任务置为 `cancelled` 并释放任务槽，下一次备份/恢复不再被 409 挡住。
@@ -290,9 +293,11 @@ exports.apply = function (ctx) {
   否则中断会留下被截断但"名字存在"的 blob；`rename` 之后必须 `stat` 比对远端字节数与本地大小，
   不一致就删掉远端文件并报错，绝不把大小不符的 blob 记成已上传。
 - 每次远端调用都必须有超时（普通 120 秒 / 传输 30 分钟）；任务 15 分钟无进展视为死亡并释放任务槽。
-- `apply` 进入写盘之前必须过两道前置闸门：活跃会话（`restoreActiveWindowMinutes` 内被写过的会话文件 → 409，
-  需 `acknowledgeActiveSessions: true`）与磁盘预检（未在本地 blob 总字节 + 64 MB 余量 > 卷可用空间 → 507）；
-  闸门不通过时不得触碰 `dshHome`。
+- `apply` 进入写盘之前必须做磁盘预检（未在本地 blob 总字节 + 64 MB 余量 > 卷可用空间 → 507）；
+  预检不通过时不得触碰 `dshHome`。
+- `apply` **不因活跃会话而拒绝**：只把 `restoreActiveWindowMinutes` 内被写过的会话数回填为结果的 `liveSessions`
+  作提示。原因是运行中的 DSH 并不锁这些文件，真正的风险是它对当前打开的会话仍按旧偏移追加写；因此
+  **恢复成功后必须立即重启 DSH**（`POST /system/restart` 或手动重启），否则被回填的文件尾部可能被写乱。
 - 运行中的任务必须可被 `POST /job/cancel` 中止（`Job.state: 'cancelled'`），中止后立即释放单任务槽。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
 - 临时 blob 清理（`blobCacheTtlHours`，单位小时，默认 1，范围 1–720）有三类保护，任一成立就整轮跳过：

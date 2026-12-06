@@ -292,25 +292,19 @@ test('restore needs no network once every blob is local', async () => {
   }
 })
 
-test('apply is refused while sessions are still being written to', async () => {
+test('apply proceeds while sessions are being written to, and says how many', async () => {
   const fixture = buildHome()
   try {
     const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
     engine.startBackup({ kind: 'manual', upload: false })
     const snap = await waitJob(engine)
-    await assert.rejects(
-      () => restoreSnapshot({
-        paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' },
-        config, store: engine.store, transport: null,
-        id: snap.snapshot.id, where: 'local', mode: 'apply', passphrase: '', log: () => {},
-      }),
-      (error) => {
-        assert.equal(error.status, 409)
-        assert.equal(error.code, 'ACTIVE_SESSIONS')
-        assert.ok(error.activeSessions >= 1)
-        return true
-      },
-    )
+    const result = await restoreSnapshot({
+      paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' },
+      config, store: engine.store, transport: null,
+      id: snap.snapshot.id, where: 'local', mode: 'apply', passphrase: '', log: () => {},
+    })
+    assert.ok(result.liveSessions >= 1, '必须如实报告当时有会话在写')
+    assert.equal(result.restartRequired, true, '并且要求恢复后重启 DSH')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }
@@ -596,17 +590,12 @@ test('the active-session gate answers synchronously, and never blocks a dry-run'
     assert.equal(typeof dryJobId, 'string', 'dry-run 不该被闸门拦住（startJob 返回 job id）')
     await waitJob(engine)
 
-    // apply 未确认 → 同步 409（前端据此显示「仍要继续」），而不是进任务后报错
-    assert.throws(
-      () => engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE' }),
-      (error) => {
-        assert.equal(error.status, 409)
-        assert.equal(error.code, 'ACTIVE_SESSIONS')
-        assert.ok(error.activeSessions >= 1)
-        return true
-      },
-    )
-    assert.equal(engine.job.state, 'done', '被拦时不该启动任务')
+    // apply 不再被拦截：能起任务，并在结果里记录当时有多少会话在写
+    const gatedId = engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE' })
+    assert.equal(typeof gatedId, 'string', '有活跃会话也必须允许 apply（实测这些文件不被锁）')
+    const applied = await waitJob(engine)
+    assert.equal(engine.job.state, 'done')
+    assert.ok(applied.liveSessions >= 1, '结果里要带上"当时有 N 个会话在写"')
 
     // 显式确认后可以建任务
     const appliedId = engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE', acknowledgeActiveSessions: true })

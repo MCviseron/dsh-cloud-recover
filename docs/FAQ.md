@@ -179,20 +179,29 @@ TTL 从**最后一次使用**开始算，不是从下载完成起算：校验或
 
 **升级到 0.1.8 之后不需要重新上传**：直接重新执行恢复（`dry-run` 或 `apply`）即可。前提是对应的老清单还在、或它的 salt 已经记进 `knownSalts`——两样都丢了才真的解不开，这也是 0.1.8 会把见过的 salt 持久化下来的原因。
 
-**恢复时提示有会话仍在写入，要紧吗？**
+**DSH 开着也能恢复吗？**
 
-要紧，但不用慌——这是 apply 的**闸门一**在拦你：插件发现最近 `restoreActiveWindowMinutes`（默认 10）分钟内有会话文件被写过，于是返回 **409**（`ACTIVE_SESSIONS`），`error` 里写「检测到 N 个会话…」。
+能，而且不需要你先退出。0.1.14 起 `apply` 不再因为"有会话在写"就拒绝：它会把最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话数放进结果的 `liveSessions` 里（0 表示没有），**只作提示**。
 
-要紧的原因：那些会话正被 DSH 追加写，这时回填会和它互相覆盖。两种处理：
+要留意的是**恢复之后**：运行中的 DSH 不会锁这些文件，但它会对**当前正打开着的会话**继续按**旧的文件偏移**追加写——如果这个文件刚被回填成另一份内容，尾部就会被写乱。所以正确做法是**apply 成功后立刻重启 DSH**（见下一问），别隔很久再重启。
 
-- **等一等**：退出正在用的会话（或退出 DSH），过了这个窗口再 apply——推荐；
-- **确认继续**：带 `acknowledgeActiveSessions: true`（页面上勾掉提示）再发请求，代价是这些会话最近几分钟的新内容可能被快照里的旧版本盖掉。
+（旧版本里那个"409 需要 `acknowledgeActiveSessions` 确认"的拦截已经移除；该字段还在，但不再起作用。）
 
-数据不会因此永久损坏：真盖错了，还能用 apply 结果里 `preRestoreSnapshot` 指向的那份快照退回去（见 [RESTORE.md](./RESTORE.md) §4）。
+**恢复后怎么重启 DSH？**
+
+三种方式任选其一：
+
+- **点按钮**：恢复区的「立即重启 DSH」，等价于 `POST /system/restart { "delaySeconds": 2 }`；
+- **打接口**：直接向回环控制 API 发同一个请求；
+- **手动**：完全退出 DSH 再启动（不是只刷新 GUI，`dsh web` 也要停掉再起）。
+
+插件重启的做法：写 `<dataDir>/restart-dsh.ps1`，以 detached + `-WindowStyle Hidden` + `windowsHide` 启动（**不弹控制台窗口**）；脚本先按 exe 路径结束相关进程、等它退出（上限 40 秒），清掉 `ELECTRON_RUN_AS_NODE`，再用 `Start-Process` 把 GUI 拉起来；日志写在 `<dataDir>/logs/restart.log`。接口返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`。
+
+按钮置灰或返回 409 `RESTART_TARGET_UNKNOWN`，说明推断不出 DSH 的可执行文件：在设置里填 `restartExePath`（或 `config.json` 同名键）。`GET /status` 的 `restart` 会显示它当前认到的 `exePath` 与 `source`（`config.restartExePath` / `process.execPath` / `argv[0]` / `argv[2]` / `known-install-path` / `unresolved`）。
 
 **提示磁盘空间不足怎么办？**
 
-那是**闸门二**：插件按清单算了"还没下载到本地的 blob"总字节，与数据目录所在卷的可用空间比较，留 64 MB 余量后仍然不够，于是返回 **507**（`ENOSPC_PREFLIGHT`），报错里写「还需要下载 X MB / 只剩 Y MB」。
+那是 `apply` 的**磁盘预检**：插件按清单算了"还没下载到本地的 blob"总字节，与数据目录所在卷的可用空间比较，留 64 MB 余量后仍然不够，于是返回 **507**（`ENOSPC_PREFLIGHT`），报错里写「还需要下载 X MB / 只剩 Y MB」。
 
 三条路：
 

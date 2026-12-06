@@ -46,7 +46,7 @@ POST /restore  { "id": "snap-YYYYMMDD-HHMMSS", "where": "cloud", "mode": "dry-ru
 
 dry-run 全绿，才继续下一步。它验证的正是"口令对不对、blob 全不全、哈希有没有坏"。
 
-### 3.2 再 apply：三段式 + 两道闸门
+### 3.2 再 apply：三段式 + 磁盘预检 + 恢复后重启
 
 ```json
 POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm": "RESTORE" }
@@ -64,20 +64,18 @@ POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm":
 
 ①②任一段失败（口令错、缺 blob、哈希不符、断线）都会报错停下，`dshHome` 保持原样。所以"恢复失败反而把数据搞坏了"这种情形，在设计上不会发生。
 
-#### 为什么会被拒绝恢复
+#### 活跃会话不再拦截（但恢复后必须重启）
 
-写盘之前还有两道前置闸门，命中就直接拒绝，**不会开始回填**。
+0.1.14 起 `apply` **不会**因为"你正在用 DSH"被拒绝：它仍会统计最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件，把数量放进结果的 `liveSessions` 里（0 表示没有），**仅作提示**——不返回 409，也不需要你再确认什么（请求体里的 `acknowledgeActiveSessions` 字段已无作用，只是保留兼容）。
 
-**闸门一 · 有会话仍在写入 → 409 `ACTIVE_SESSIONS`**
+为什么可以这么做，以及真正的风险在哪：
 
-插件检查最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件；有则返回 409，`error` 文本含「检测到 N 个会话…」。原因很简单：这些会话正在被 DSH 追加写，回填会和它互相覆盖。
+- 运行中的 DSH **不会锁**这些会话文件，回填是能写进去的；
+- 危险的是 DSH 会对**当前正打开着的会话**继续按**旧的文件偏移**追加写——如果这个文件刚被回填成另一份内容，后续追加就会写乱它的尾部。
 
-两种处理办法：
+所以结论不是"先退出 DSH"，而是：**恢复成功后立即重启 DSH**（页面上的「立即重启 DSH」按钮，或 `POST /system/restart`，见 §6）。重启越早，尾巴被写乱的机会越小。
 
-- **等**：退出正在用的会话（或直接退出 DSH），过了这个时间窗口再 apply——最省事，也最安全；
-- **确认继续**：请求体带 `acknowledgeActiveSessions: true`（页面上勾掉那条提示），承担"这些会话最近几分钟的新内容被快照里的旧版本覆盖"的代价。真要这么做，先确认这份快照之后的东西你可以不要。
-
-**闸门二 · 磁盘空间不够 → 507 `ENOSPC_PREFLIGHT`**
+#### 磁盘空间不够会被拒绝：507 `ENOSPC_PREFLIGHT`
 
 插件按清单算出**尚未在本地**的 blob 总字节，与数据目录所在卷的可用空间比较，并留 64 MB 余量；不够就返回 507，报错里写明「还需要下载 X MB / 只剩 Y MB」。
 
@@ -86,7 +84,7 @@ POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm":
 - **腾空间**：清理数据目录所在卷上的无用文件（旧快照、回收站、临时文件），或改用 `where: "local"` 只做本地回填（不需要再下载）；
 - **换卷**：用 `POST /datadir` 把数据目录迁到空间更大的盘（旧目录保留、重启后生效），再重新 apply。
 
-> 两道闸门只在 `mode: "apply"` 介入；它们不改变快照内容，也不删除任何文件——只是拒绝在"正在写"或"放不下"的时候动手。
+> 在 `mode: "apply"` 里只剩**磁盘预检**这一道硬闸门；活跃会话只统计成 `liveSessions` 提示，不再拦你。预检不改变快照内容，也不删除任何文件——只是拒绝在"放不下"的时候动手。
 
 ### 3.3 只想拿到文件？
 
@@ -114,9 +112,8 @@ POST /materialize  { "id": "snap-...", "outPath": "<可选：输出目录>" }
 
     然后拿这个 id 走 `materialize` / `restore`（参数以 `dsh-cloud-recover --help` 为准，实现见 `scripts/dcr.mjs`）。
 
-> CLI 的 `restore --apply` 与侧栏走**同一套闸门**：
-> 若有会话在最近 `restoreActiveWindowMinutes`（默认 10）分钟内仍在写入，会返回 409 并中止，确认要覆盖时加 `--acknowledge-active`；
-> 磁盘空间不足则返回 507 并在报错里写明还缺多少。
+> CLI 的 `restore --apply` 与侧栏走同一套逻辑：不做活跃会话拦截（只把近 `restoreActiveWindowMinutes` 分钟内被写过的会话数写进结果的 `liveSessions`），
+> 但**磁盘空间不足会返回 507** 并在报错里写明还缺多少；恢复完成后同样要重启 DSH。
 - 恢复**只写清单里列出的路径**：快照里没有的额外文件**不会被删除**，也不会被清理。
 
 磁盘上没有"再存一份将被覆盖的数据"这回事：多出来的只是一份只含新增内容 blob 的快照，所以不必为 apply 预留整整一份副本的空间，但仍要留出恢复本身要写入的余量。这份快照和日常快照存放在同一个本地仓库里，清理逻辑见 `lib/archive.js`——确认恢复无误之前先别删它。
@@ -156,10 +153,12 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 
 所以 apply（或 CLI restore）完成后：
 
-1. **完全退出 DSH**（不是只刷新 GUI；`dsh web` 也要停掉再起）；
-2. 重新启动；
-3. 打开 GUI 抽查：会话列表是否回来了、工作区数量是否合理、插件是否都在 roster 里；
-4. 确认无误后再删那份 `pre-restore` 快照（它只是本地仓库里的一条普通快照，用 `dsh-cloud-recover list` 能找到）。
+1. **立即重启 DSH**——恢复区有「立即重启 DSH」按钮，等价于 `POST /system/restart { "delaySeconds": 2 }`：插件写 `<dataDir>/restart-dsh.ps1`、以 detached + `-WindowStyle Hidden` + `windowsHide` 启动（不弹控制台窗口），脚本按 exe 路径结束相关进程、等它退出（上限 40 秒）、清 `ELECTRON_RUN_AS_NODE`，再用 `Start-Process` 把 GUI 拉起来；失败细节看 `<dataDir>/logs/restart.log`。
+   - 返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；`source` 说明可执行文件是怎么推断出来的（`config.restartExePath` / `process.execPath` / `argv[0]` / `argv[2]` / `known-install-path` / `unresolved`）。
+   - 推断不出来时返回 409 `RESTART_TARGET_UNKNOWN`，按钮会置灰：在设置里填 `restartExePath`（或 `config.json` 同名键）后重试。`GET /status` 的 `restart.exePath` / `restart.source` 可先用来看它认到了什么。
+   - 不想用按钮就手动完全退出再启动（不是只刷新 GUI；`dsh web` 也要停掉再起）。
+2. 打开 GUI 抽查：会话列表是否回来了、工作区数量是否合理、插件是否都在 roster 里；
+3. 确认无误后再删那份 `pre-restore` 快照（它只是本地仓库里的一条普通快照，用 `dsh-cloud-recover list` 能找到）。
 
 ## 7. 恢复前检查清单
 
@@ -179,8 +178,8 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 | dry-run 成功但结果里 `legacyBlobs > 0` | 有 blob 是用**历史 salt** 解开的 | 属正常回退，不代表数据损坏：内容已通过 SHA-256 校验。日志里也会注明用了多少个 |
 | dry-run 失败在 `download` | 云端不可达 / 凭据失效 | 先「测试连接」；或改用本地快照 `where: "local"` |
 | apply 400 | 少了 `confirm: "RESTORE"` | 按 §3.2 带上；页面版则勾选确认框并输入 `RESTORE` |
-| apply 409（`ACTIVE_SESSIONS`） | 最近 `restoreActiveWindowMinutes` 分钟内仍有会话在写 | 等窗口过去，或确认内容可弃后带 `acknowledgeActiveSessions: true`（§3.2 闸门一） |
-| apply 507（`ENOSPC_PREFLIGHT`） | 数据目录所在卷放不下还没下载的 blob | 腾空间、改用 `where: "local"`，或 `POST /datadir` 换卷（§3.2 闸门二） |
+| 重启按钮置灰 / 返回 409（`RESTART_TARGET_UNKNOWN`） | 推断不出 DSH 的可执行文件 | 在设置里填 `restartExePath`（或 `config.json` 同名键），再点「立即重启 DSH」；细节看 `<dataDir>/logs/restart.log` |
+| apply 507（`ENOSPC_PREFLIGHT`） | 数据目录所在卷放不下还没下载的 blob | 腾空间、改用 `where: "local"`，或 `POST /datadir` 换卷（§3.2 磁盘预检） |
 | apply 中途失败 | 磁盘不足 / 路径被占用 / 权限 | 关掉占用进程、腾空间、换管理员权限后重试；先看 `<dataDir>/logs/recover.log` |
 | apply 后 GUI 数据没变 | 没重启 DSH | 停掉进程再起（§6） |
 | 恢复结果和预期不符，想退回去 | 选错了快照，或内容集当次不全 | 拿 `preRestoreSnapshot` 的 id 按 §4 走一遍恢复，然后重启 DSH |

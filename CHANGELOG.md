@@ -5,6 +5,27 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.14] — 2026-12-06
+
+**补丁**：恢复不该被"活跃会话"拦着。在线恢复本来就该能用，缺的是"恢复完立刻重启 DSH"这一环。
+
+### Fixed
+
+- **撤掉活跃会话拦截**。0.1.3 引入的 409 `ACTIVE_SESSIONS` 是把问题推给用户：实测运行中的 DSH **并不锁**这些文件（275/275 个会话文件用 `r+` 都能打开），拦下来没有依据。
+- 真正要处理的是另一件事：DSH 只会对它**当前打开的会话**从旧偏移继续追加写，我们覆盖之后它会把那个文件尾部写乱。所以缺的不是拦截，而是**恢复后立即重启 DSH**。
+- `POST /restore` 不再返回 409；apply 结果新增 `liveSessions`（执行时检测到多少个会话在写，仅作提示）；`acknowledgeActiveSessions` 保留但已不再起作用。
+
+### Added
+
+- **`POST /system/restart`：从 DSH 内部重启自己**。写一个 PowerShell 助手脚本，以 detached + `-WindowStyle Hidden` + `windowsHide` 启动：按 exe 路径结束相关进程 → 等待退出（上限 40 秒）→ 清掉 `ELECTRON_RUN_AS_NODE` → `Start-Process` 拉起 GUI（不弹控制台窗口）→ 全过程写入 `<dataDir>/logs/restart.log`。
+- 可执行文件自动推断，顺序：`config.restartExePath` → `process.execPath` → `argv[0]` → `argv[2]` 推导 → 常见安装位置；推断不出时返回 409 `RESTART_TARGET_UNKNOWN` 并提示填配置。
+- `GET /status` 新增 `restart: { exePath, source }`；新增配置项 `restartExePath`。
+
+### 回归
+
+- 测试 34 → 37。新增三条：目标推断的五个分支、重启脚本内容与单引号转义、detached + `windowsHide` 的启动参数。
+- 原来断言"apply 被 409 拦住"的两条，改成断言"照常执行且如实报告 `liveSessions`"。
+
 ## [0.1.13] — 2026-12-06
 
 **修复活跃会话闸门报错时"只有一行红字、没有『仍要继续』按钮"的问题。**
@@ -295,6 +316,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.14]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.10...v0.1.11
