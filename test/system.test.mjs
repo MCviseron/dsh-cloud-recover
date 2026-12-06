@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -40,25 +40,52 @@ test('restart script kills the app by exe path, waits, then relaunches it hidden
   assert.match(script, /AddSeconds\(40\)/, '等待进程退出有上限，不会永久挂着')
 })
 
-test('scheduleRestart writes the script and starts a detached hidden powershell', () => {
+test('scheduleRestart uses cmd start /b (not detached) and verifies the helper really ran', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dcr-restart-'))
   try {
     let spawned = null
-    const result = scheduleRestart({
+    const result = await scheduleRestart({
       dataDir: dir,
       exePath: 'D:/App/DSH.exe',
       spawnFn: (cmd, args, options) => {
         spawned = { cmd, args, options }
-        return { unref() {} }
+        // 模拟"助手真的执行了脚本"：脚本第一行就会写这个标记
+        setTimeout(() => {
+          const log = join(dir, 'logs', 'restart.log')
+          if (existsSync(log)) appendFileSync(log, 'restart helper start' + String.fromCharCode(13, 10), 'utf8')
+        }, 30)
+        return { on() {}, unref() {} }
       },
+      verifyMs: 120,
     })
     assert.ok(existsSync(result.scriptPath), '脚本要写出来')
     assert.match(readFileSync(result.scriptPath, 'utf8'), /Start-Process/, '脚本内容要正确')
-    assert.equal(spawned.cmd, 'powershell.exe')
-    assert.deepEqual(spawned.args.slice(0, 4), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden'])
-    assert.equal(spawned.options.detached, true, '必须脱离当前进程，否则 DSH 退出会带走它')
-    assert.equal(spawned.options.stdio, 'ignore')
+    assert.equal(spawned.cmd, process.env.ComSpec || 'cmd.exe', '必须经 cmd 转发，不能直接 detached 起 powershell')
+    assert.deepEqual(spawned.args.slice(0, 4), ['/c', 'start', '/b', 'powershell.exe'])
+    assert.ok(!('detached' in spawned.options) || spawned.options.detached !== true, 'DETACHED_PROCESS 会让 powershell 5.1 静默退出')
     assert.equal(spawned.options.windowsHide, true, '不能弹控制台窗口')
+    assert.equal(result.started, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('scheduleRestart refuses to report success when the helper never ran', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dcr-restart-fail-'))
+  try {
+    await assert.rejects(
+      () => scheduleRestart({
+        dataDir: dir,
+        exePath: 'D:/App/DSH.exe',
+        spawnFn: () => ({ on() {}, unref() {} }),
+        verifyMs: 30,
+      }),
+      (error) => {
+        assert.match(error.message, /没有真正执行/)
+        return true
+      },
+      '助手没跑起来必须报错，不能谎报"已安排"',
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

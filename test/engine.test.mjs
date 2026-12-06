@@ -41,6 +41,9 @@ const config = sanitise({
   scheduleEnabled: false,
   uploadEnabled: false,
   localRetention: 5,
+  // 测试里绝不能真的触发重启：那会杀掉正在跑测试的 DSH 进程
+  autoRestartAfterRestore: false,
+  restorePruneExtraneous: false,
   scopes: { sessions: true, storages: true, profilesConfig: true, rootFiles: true, credentials: true, pluginData: true, attachments: false, skins: false, nodeModules: false, runtimes: false },
 })
 
@@ -644,6 +647,77 @@ test('the safety snapshot must not garbage-collect the blobs a restore just fetc
     })
     assert.equal(result.failedCount, 0, '安全快照不得删掉刚预下载的 blob（否则这里会是 1）')
     assert.equal(readFileSync(join(fixture.home, relative), 'utf8'), body.toString(), '文件必须真的写出来')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('the pre-restore snapshot can be switched off', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    const off = await restoreSnapshot({
+      paths, config: sanitise({ ...config, preRestoreSnapshot: false }), store: engine.store, transport: null,
+      id: snap.snapshot.id, where: 'local', mode: 'apply', confirm: 'RESTORE', passphrase: '', log: () => {},
+    })
+    assert.equal(off.preRestoreSnapshot, null, '关掉后不该再落安全快照')
+    const before = engine.store.listManifests().filter((m) => m.kind === 'pre-restore').length
+    assert.equal(before, 0, '本地不该新增 pre-restore 快照')
+
+    const on = await restoreSnapshot({
+      paths, config: sanitise({ ...config, preRestoreSnapshot: true }), store: engine.store, transport: null,
+      id: snap.snapshot.id, where: 'local', mode: 'apply', confirm: 'RESTORE', passphrase: '', log: () => {},
+    })
+    assert.ok(on.preRestoreSnapshot, '打开时会返回安全快照 id')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('files absent from the snapshot are moved to the trash, not deleted', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    // 快照之后新增的文件：恢复时应被移入回收目录
+    mkdirSync(join(fixture.home, 'sessions', 'ws', 's'), { recursive: true })
+    const extra = join(fixture.home, 'sessions', 'ws', 's', 'only-after-snapshot.zstd')
+    writeFileSync(extra, 'not in the snapshot')
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    const result = await restoreSnapshot({
+      paths, config: sanitise({ ...config, restorePruneExtraneous: true, preRestoreSnapshot: false }),
+      store: engine.store, transport: null, id: snap.snapshot.id, where: 'local',
+      mode: 'apply', confirm: 'RESTORE', passphrase: '', log: () => {},
+    })
+    assert.ok(result.extraneousMoved >= 1, '应报告移走了文件')
+    assert.equal(existsSync(extra), false, '原地不该再留着')
+    assert.ok(result.extraneousTrash && existsSync(result.extraneousTrash), '必须落到回收目录（不是删除）')
+    assert.ok(existsSync(join(result.extraneousTrash, 'sessions', 'ws', 's', 'only-after-snapshot.zstd')), '按相对路径归档')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a successful apply schedules the automatic restart when enabled', async () => {
+  const fixture = buildHome()
+  try {
+    // 这条要打开自动重启，但把 restartDsh 换成桩，绝不真的去重启
+    const autoConfig = sanitise({ ...config, autoRestartAfterRestore: true })
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config: autoConfig, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    let called = 0
+    engine.restartDsh = async () => { called += 1; return { exePath: 'stub.exe', started: true } }
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    // 走 engine 的作业路径，验证"成功后自动重启"这一步真的被接上
+    engine.startRestore({ id: snap.snapshot.id, where: 'local', mode: 'apply', confirm: 'RESTORE' })
+    const result = await waitJob(engine)
+    assert.equal(called, 1, 'apply 成功后应自动安排重启')
+    assert.ok(result.autoRestart, '结果里要带上重启信息')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }

@@ -54,15 +54,18 @@ POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm":
 
 `apply` **必须**带上 `confirm: "RESTORE"`（否则 400）；页面上还要勾选确认框并手动输入 `RESTORE`，点击前会再弹一次二次确认文案；加密快照如果没配 `encryption.passphrase` / `encryption.passphraseEnv`，请求里也可以带 `passphrase`。
 
-它不是"边下载边覆盖"，而是三段：
+它不是"边下载边覆盖"，而是四段：
 
 | 段 | 做什么 | 会不会写 `dshHome` |
 | --- | --- | --- |
 | ① 预下载并校验 | 把清单引用的 blob 全部下齐（云端缺的补齐），逐个解密并比对 sha256 | **不写**，一个字节都不动 |
 | ② 落 `pre-restore` 快照 | 对将被覆盖的路径做一份普通本地快照（见 §4） | 只读源文件 + 写本地快照库 |
 | ③ 纯本地回填 | 只用本地 blob 把内容写回 `dshHome` 的对应位置 | 只在这一段写 |
+| ④ 移出孤儿文件 | 把"磁盘上有、清单里没有"的文件**移入** `<dataDir>/restore-trash/<快照 id>/`（按相对路径保留层级，**不是删除**）；枚举用与快照完全相同的 scope 规则，`node_modules` / `attachments` / `runtimes` 之类永不触碰；清单为空时直接跳过。可用 `restorePruneExtraneous` 关掉 | 只搬文件，不删 |
 
-①②任一段失败（口令错、缺 blob、哈希不符、断线）都会报错停下，`dshHome` 保持原样。所以"恢复失败反而把数据搞坏了"这种情形，在设计上不会发生。
+①②③任一段失败（口令错、缺 blob、哈希不符、断线、磁盘写满）都会报错停下，`dshHome` 保持原样，最坏情况仍可用 §4 的 `pre-restore` 快照退回。所以"恢复失败反而把数据搞坏了"这种情形，在设计上不会发生。
+
+其中 ② 可以用 `preRestoreSnapshot: false` 关掉（默认开）：省掉那一次全量扫描与落盘，代价是不再有安全网，结果里的 `preRestoreSnapshot` 会变成 `null`。
 
 #### 活跃会话不再拦截（但恢复后必须重启）
 
@@ -85,6 +88,16 @@ POST /restore  { "id": "snap-...", "where": "cloud", "mode": "apply", "confirm":
 - **换卷**：用 `POST /datadir` 把数据目录迁到空间更大的盘（旧目录保留、重启后生效），再重新 apply。
 
 > 在 `mode: "apply"` 里只剩**磁盘预检**这一道硬闸门；活跃会话只统计成 `liveSessions` 提示，不再拦你。预检不改变快照内容，也不删除任何文件——只是拒绝在"放不下"的时候动手。
+
+#### 为什么恢复后会话还在、还变成"未分组"？
+
+这是**覆盖式恢复**的正常表现，不是数据损坏。
+
+- `apply` 只写清单里出现过的路径，**不删**磁盘上多出来的文件；
+- 侧栏的分组由 `storages/workspace.json` 驱动；恢复到更早的快照时它被回滚成旧版，快照之后新建的会话目录就不在它的索引里；
+- 于是会话文件还在磁盘上，界面里却被折叠进"未分组"。
+
+0.1.15 起 `restorePruneExtraneous`（默认开）会在第 ④ 段把这些"磁盘有、清单没有"的文件移进回收目录，恢复更接近"回到快照那一刻"；想保留纯覆盖行为就把它关掉。回收目录在哪、怎么找回，见 [FAQ.md](./FAQ.md)。
 
 ### 3.3 只想拿到文件？
 
@@ -153,7 +166,9 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 
 所以 apply（或 CLI restore）完成后：
 
-1. **立即重启 DSH**——恢复区有「立即重启 DSH」按钮，等价于 `POST /system/restart { "delaySeconds": 2 }`：插件写 `<dataDir>/restart-dsh.ps1`、以 detached + `-WindowStyle Hidden` + `windowsHide` 启动（不弹控制台窗口），脚本按 exe 路径结束相关进程、等它退出（上限 40 秒）、清 `ELECTRON_RUN_AS_NODE`，再用 `Start-Process` 把 GUI 拉起来；失败细节看 `<dataDir>/logs/restart.log`。
+1. **重启 DSH**。默认会自动做：`autoRestartAfterRestore`（默认开）在 apply 成功后安排 3 秒后重启，走与 `POST /system/restart { "delaySeconds": 2 }` 相同的机制——插件写 `<dataDir>/restart-dsh.ps1`，用 `cmd /c start /b powershell …` 放出去（**不 detached**）并以隐藏窗口运行；脚本按 exe 路径结束相关进程、等它退出（上限 40 秒）、清 `ELECTRON_RUN_AS_NODE`，再用 `Start-Process` 把 GUI 拉起来；日志在 `<dataDir>/logs/restart.log`。脚本第一行写 `restart helper start`，插件据此确认助手真的跑起来了。
+   - 结果里 `autoRestart` 表示已安排自动重启；失败则给 `autoRestartError`，此时手动点恢复区的「立即重启 DSH」。
+   - **不想被自动重启打断**：把 `autoRestartAfterRestore` 设为 false，自己择时重启（也可完全退出 DSH 再启动，不是只刷新 GUI；`dsh web` 也要停掉再起）。别拖太久——理由见 §3.2 的"活跃会话"一节。
    - 返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；`source` 说明可执行文件是怎么推断出来的（`config.restartExePath` / `process.execPath` / `argv[0]` / `argv[2]` / `known-install-path` / `unresolved`）。
    - 推断不出来时返回 409 `RESTART_TARGET_UNKNOWN`，按钮会置灰：在设置里填 `restartExePath`（或 `config.json` 同名键）后重试。`GET /status` 的 `restart.exePath` / `restart.source` 可先用来看它认到了什么。
    - 不想用按钮就手动完全退出再启动（不是只刷新 GUI；`dsh web` 也要停掉再起）。

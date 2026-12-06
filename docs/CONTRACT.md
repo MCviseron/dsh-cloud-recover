@@ -51,6 +51,9 @@ dsh-cloud-recover/
   blobCacheTtlHours: 1,          // 临时 blob 缓存 TTL（小时，范围 1–720）：无本地快照引用的下载内容闲置多久后清理；旧键 blobCacheTtlMinutes 自动按 ceil(分钟/60)、最小 1 迁移
   emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
   restoreActiveWindowMinutes: 10,  // apply 时统计"近期写入会话数"的窗口（分钟）：只回填 liveSessions 作提示，不再拦截
+  preRestoreSnapshot: true,      // apply 前是否落 kind:'pre-restore' 快照；关掉则结果里 preRestoreSnapshot 为 null
+  autoRestartAfterRestore: true, // apply 成功后自动安排 3 秒后重启 DSH（与 POST /system/restart 同一套机制）
+  restorePruneExtraneous: true,  // apply 后把"磁盘上有、清单里没有"的文件移入 <dataDir>/restore-trash/<快照 id>/（不是删除）
   restartExePath: '',            // 重启 DSH 用的可执行文件路径；空则自动推断（见 §5 POST /system/restart）
   scopes: {                      // 内容集（默认=精简核心）
     sessions: true,              // ~/.dsh/sessions（会话全文 .zstd）
@@ -191,7 +194,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
 | POST | `/backup` | `{ kind?:'manual', upload?:boolean }` | `{ ok, jobId }`；已有任务时 409 |
 | POST | `/snapshots/delete` | `{ id, where:'local'\|'cloud'\|'both' }` | `{ ok, deleted:{local,cloud} }` |
-| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 507 `ENOSPC_PREFLIGHT`（见下）；结果含 `liveSessions`（近期有写入的会话数，仅提示）；`acknowledgeActiveSessions` 已无作用，保留兼容 |
+| POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 507 `ENOSPC_PREFLIGHT`（见下）；结果含 `liveSessions`（近期有写入的会话数，仅提示）、`preRestoreSnapshot`（可为 `null`，取决于配置）、`extraneousMoved` / `extraneousTrash`（孤儿文件移入回收目录的数量与目录）、`autoRestart` / `autoRestartError`（恢复后自动重启的结果）；`acknowledgeActiveSessions` 已无作用，保留兼容 |
 | GET | `/job` | — | `{ ok, job:Job \| null }` |
 | POST | `/job/cancel` | — | `{ ok, job }`（`state` 变 `cancelled` 并释放任务槽）；没有运行中任务时 400 |
 | POST | `/repair` | `{ id, where?:'local'\|'cloud', mode?:'dry-run'\|'apply', olderThanMs?:number, passphrase?:string }` | `{ ok, jobId }`（默认 dry-run）；job 结果 `{ checked, broken:[sha], repaired:[sha], unrepairable:[string] }` |
@@ -222,7 +225,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 **活跃会话不再拦截（0.1.14 起）**：`apply` 仍会统计最近 `restoreActiveWindowMinutes`（默认 10）分钟内被写过的会话文件，但只把数量回填为结果的 `liveSessions` 作提示——**不返回 409，也不要求用户确认**；请求体里的 `acknowledgeActiveSessions` 保留但已无作用。原因是运行中的 DSH 并不锁这些文件，真正的风险是它对**当前打开的会话**仍按旧偏移继续追加写、把刚回填的文件尾部写乱——所以正确做法是**恢复后立即重启 DSH**。
 
-**一键重启**：`POST /system/restart { delaySeconds? }` 写 `<dataDir>/restart-dsh.ps1`，以 detached + `-WindowStyle Hidden` + `windowsHide` 启动（无控制台窗口）：按 exe 路径结束相关进程 → 等待退出（上限 40 秒）→ 清 `ELECTRON_RUN_AS_NODE` → `Start-Process` 拉起 GUI；日志写 `<dataDir>/logs/restart.log`。返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；推断不出可执行文件时 409 `RESTART_TARGET_UNKNOWN`，此时填配置 `restartExePath`。
+**一键重启**：`POST /system/restart { delaySeconds? }` 写 `<dataDir>/restart-dsh.ps1`，用 `cmd /c start /b powershell …` 放出去（**不 detached**，见 §7）并以隐藏窗口运行：按 exe 路径结束相关进程 → 等待退出（上限 40 秒）→ 清 `ELECTRON_RUN_AS_NODE` → `Start-Process` 拉起 GUI；日志写 `<dataDir>/logs/restart.log`。脚本第一行即写 `restart helper start`，插件据此**校验助手真的执行了**，校验不到就报错而不是谎报成功。返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；推断不出可执行文件时 409 `RESTART_TARGET_UNKNOWN`，此时填配置 `restartExePath`。
 
 **错误码**：
 
@@ -288,7 +291,10 @@ exports.apply = function (ctx) {
   下载阶段失败必须报错且不触碰 dshHome。
 - 任何 `apply` 恢复前必须先落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重），
   其结果 id 回给调用方；并把 manifest 的 `files[].p` 限制在 `dshHome` 之内（拒绝 `..` 与绝对路径）。
-- `apply` 只覆盖快照里出现的路径，**不删除**当前多余文件。
+- `apply` 只**覆盖**快照里出现的路径，不删除磁盘上的多余文件；因此 `restorePruneExtraneous`（默认开）在写完后把
+  "磁盘上有、清单里没有"的文件**移入** `<dataDir>/restore-trash/<快照 id>/`（按相对路径保留层级），让恢复真正
+  回到快照状态。枚举必须使用与快照**完全相同**的 scope 规则（`node_modules` / `attachments` / `runtimes` 之类
+  永不触碰）；清单为空时直接跳过，防止误清空。结果字段 `extraneousMoved` / `extraneousTrash`。
 - 上传必须跳过远端已存在 blob，保证增量；写入必须是原子的（先 `.part` 再 `rename`），
   否则中断会留下被截断但"名字存在"的 blob；`rename` 之后必须 `stat` 比对远端字节数与本地大小，
   不一致就删掉远端文件并报错，绝不把大小不符的 blob 记成已上传。
@@ -299,6 +305,12 @@ exports.apply = function (ctx) {
   作提示。原因是运行中的 DSH 并不锁这些文件，真正的风险是它对当前打开的会话仍按旧偏移追加写；因此
   **恢复成功后必须立即重启 DSH**（`POST /system/restart` 或手动重启），否则被回填的文件尾部可能被写乱。
 - 运行中的任务必须可被 `POST /job/cancel` 中止（`Job.state: 'cancelled'`），中止后立即释放单任务槽。
+- 重启助手**不得**用 detached 启动：Windows 上它走 DETACHED_PROCESS，powershell 5.1 在该状态下会直接
+  exit 0、根本不执行脚本。必须 `cmd /c start /b powershell …`（非 detached），并在启动后校验日志里出现
+  `restart helper start`，校验不到就报错，不能谎报成功。
+- 清理孤儿文件必须**移动**而非删除：目标 `<dataDir>/restore-trash/<快照 id>/` 保留相对路径层级，任何情况下
+  不得直接删掉文件。`preRestoreSnapshot: false` 时不落安全快照、结果里 `preRestoreSnapshot` 为 `null`（代价：
+  全量扫描 + 落盘要几十秒，且可能在 `localRetention` 边界触发本地清理）。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
 - 临时 blob 清理（`blobCacheTtlHours`，单位小时，默认 1，范围 1–720）有三类保护，任一成立就整轮跳过：
   **有任务在运行**（blob 可能正被读取）、**本地库存在 `.download-*.part`**（有下载正在进行）、**未超过 TTL**。

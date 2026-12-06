@@ -195,9 +195,36 @@ TTL 从**最后一次使用**开始算，不是从下载完成起算：校验或
 - **打接口**：直接向回环控制 API 发同一个请求；
 - **手动**：完全退出 DSH 再启动（不是只刷新 GUI，`dsh web` 也要停掉再起）。
 
-插件重启的做法：写 `<dataDir>/restart-dsh.ps1`，以 detached + `-WindowStyle Hidden` + `windowsHide` 启动（**不弹控制台窗口**）；脚本先按 exe 路径结束相关进程、等它退出（上限 40 秒），清掉 `ELECTRON_RUN_AS_NODE`，再用 `Start-Process` 把 GUI 拉起来；日志写在 `<dataDir>/logs/restart.log`。接口返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`。
+插件重启的做法：写 `<dataDir>/restart-dsh.ps1`，用 `cmd /c start /b powershell …` 放出去（**不 detached**：Windows 上 `detached: true` 会走 DETACHED_PROCESS，powershell 5.1 在那状态下直接 exit 0、根本不执行脚本），以隐藏窗口运行；脚本先按 exe 路径结束相关进程、等它退出（上限 40 秒），清掉 `ELECTRON_RUN_AS_NODE`，再用 `Start-Process` 把 GUI 拉起来；日志写在 `<dataDir>/logs/restart.log`，第一行是 `restart helper start`，插件靠它确认助手真的跑起来了，校验不到就报错。接口返回 `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`。
 
 按钮置灰或返回 409 `RESTART_TARGET_UNKNOWN`，说明推断不出 DSH 的可执行文件：在设置里填 `restartExePath`（或 `config.json` 同名键）。`GET /status` 的 `restart` 会显示它当前认到的 `exePath` 与 `source`（`config.restartExePath` / `process.execPath` / `argv[0]` / `argv[2]` / `known-install-path` / `unresolved`）。
+
+**恢复到更早的快照后，为什么工作区没了、会话还在"未分组"？**
+
+因为恢复是**覆盖式**的，不是"把磁盘还原成快照那一刻"：
+
+- `apply` 只写清单里出现过的路径，**不删**磁盘上多出来的文件；
+- 侧栏的分组由 `storages/workspace.json` 驱动。恢复到更早的快照时它被回滚成旧版，快照之后新建的会话目录就不在它的索引里；
+- 结果就是会话文件还在，界面上却被折叠进"未分组"，看起来像"工作区没了"。
+
+0.1.15 起有开关 `restorePruneExtraneous`（默认开）：apply 写完后把这些"磁盘上有、清单里没有"的文件**移入**回收目录，恢复更接近快照状态；把它设为 false 就回到纯覆盖行为。
+
+**回收目录在哪、怎么找回？**
+
+位置：`<dataDir>/restore-trash/<快照 id>/`，按原来的相对路径保留层级。恢复结果里的 `extraneousMoved` 是搬了多少个文件，`extraneousTrash` 是这次用的目录。
+
+找回：把需要的文件从那里**复制回** `~/.dsh` 的对应相对路径，再重启 DSH 即可。不需要了就把整个 `<快照 id>` 目录删掉——插件不会自动清理它。
+
+它不会误伤大目录：枚举用的是与快照**完全相同**的 scope 规则，`node_modules` / `attachments` / `runtimes` 之类永远不会被搬；如果快照清单为空，这一步直接跳过，不会把磁盘清空。
+
+**恢复后 DSH 会自动重启吗？不想重启怎么办？**
+
+默认会：`autoRestartAfterRestore`（默认开）在 apply 成功后安排 3 秒后重启，走与 `POST /system/restart` 相同的机制（`cmd /c start /b powershell …`，**不 detached**、不弹控制台窗口，并校验助手确实写了 `restart helper start` 日志）。
+
+- 成功时结果里有 `autoRestart`；失败则给 `autoRestartError`，这时手动点恢复区的「立即重启 DSH」。
+- 不想被打断：把 `autoRestartAfterRestore` 设为 false，自己择时重启——但别拖太久，DSH 会对当前打开的会话按旧偏移继续追加写，拖久了可能把刚回填的文件尾部写乱。
+- 安全快照也可以关：`preRestoreSnapshot: false` 时 apply 不再落 `pre-restore` 快照，结果里该字段为 `null`（省掉一次全量扫描 + 落盘，但就没有"退回上一次"的安全网了）。
+
 
 **提示磁盘空间不足怎么办？**
 

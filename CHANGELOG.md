@@ -5,6 +5,32 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.15] — 2026-12-07
+
+三个实机问题：重启没真的重启、恢复不彻底（孤儿会话）、安全快照无法关闭。
+
+### Fixed
+
+- **重启从未真正发生**。Windows 上 Node 的 `detached: true` 走的是 DETACHED_PROCESS，而 `powershell.exe` 5.1 在这个状态下**直接 exit 0、一行脚本都不执行**——所以日志里只有"已安排"，永远没有 "restart helper start"。
+  - 改为 `cmd /c start /b powershell …`（不 detached，窗口依旧不可见）；
+  - 启动后**校验助手真的写了日志**（脚本第一行写 `restart helper start`），校验不到就抛错——不再对界面谎报"已安排"；
+  - 恢复成功后**自动重启**成为流程的一部分（`autoRestartAfterRestore`，默认开，3 秒后重启）；不重启界面不会刷新，这是实测结论。
+- **恢复不彻底：孤儿文件原地保留**。恢复是覆盖式的、从不删除，所以恢复到更早的快照后，快照里没有的旧文件仍在磁盘上。用户侧表现是"工作区没了、会话还在、还被折叠成未分组"——因为分组由 `storages/workspace.json` 驱动，它被回滚成旧版后，多出来的会话目录就没有归属。
+  - 新增 `restorePruneExtraneous`（默认开）：apply 写完文件后，把"磁盘上有、清单里没有"的文件**移入** `<dataDir>/restore-trash/<快照 id>/`（按相对路径保留层级，**不是删除**）；
+  - 枚举使用与快照**完全相同**的 scope 规则，所以 `node_modules` / `attachments` / `runtimes` 等永远不会被碰；清单为空时直接跳过（防误清空）；
+  - 恢复结果新增 `extraneousMoved` 与 `extraneousTrash`。
+
+### Added
+
+- `preRestoreSnapshot`（默认开）：可关闭恢复前的安全快照。它为真时每次 apply 都要全量扫描一遍（上万个文件、几十秒），还可能在 `localRetention` 边界触发本地清理；关掉后结果为 `preRestoreSnapshot: null`。
+- `autoRestartAfterRestore`（默认开）：恢复成功后自动重启；结果带 `autoRestart`（成功）或 `autoRestartError`（失败，界面提示手动点按钮）。
+- 设置里新增「恢复」分组，三个开关都能在界面上改；恢复结果卡会显示回收目录路径、以及"本次未生成安全快照"。
+
+### 回归
+
+- 测试 37 → 41：重启链路两条（`cmd start /b` 参数、助手没跑起来必须报错）、恢复三条（安全快照开关、回收目录、自动重启被接上）。
+- 测试夹具显式关闭 `autoRestartAfterRestore`：否则测试里跑 apply 会**真的重启并杀掉跑测试的 DSH**（这也是本次排查中两次"一开就崩"的真凶）。
+
 ## [0.1.14] — 2026-12-06
 
 **补丁**：恢复不该被"活跃会话"拦着。在线恢复本来就该能用，缺的是"恢复完立刻重启 DSH"这一环。
@@ -316,6 +342,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.15]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.11...v0.1.12
