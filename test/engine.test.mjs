@@ -583,6 +583,40 @@ test('an aborted restore stops instead of running to completion', async () => {
   }
 })
 
+test('the active-session gate answers synchronously, and never blocks a dry-run', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    const id = snap.snapshot.id
+
+    // dry-run 全程只读：有活跃会话也必须能跑
+    const dryJobId = engine.startRestore({ id, where: 'local', mode: 'dry-run' })
+    assert.equal(typeof dryJobId, 'string', 'dry-run 不该被闸门拦住（startJob 返回 job id）')
+    await waitJob(engine)
+
+    // apply 未确认 → 同步 409（前端据此显示「仍要继续」），而不是进任务后报错
+    assert.throws(
+      () => engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE' }),
+      (error) => {
+        assert.equal(error.status, 409)
+        assert.equal(error.code, 'ACTIVE_SESSIONS')
+        assert.ok(error.activeSessions >= 1)
+        return true
+      },
+    )
+    assert.equal(engine.job.state, 'done', '被拦时不该启动任务')
+
+    // 显式确认后可以建任务
+    const appliedId = engine.startRestore({ id, where: 'local', mode: 'apply', confirm: 'RESTORE', acknowledgeActiveSessions: true })
+    assert.equal(typeof appliedId, 'string', '显式确认后应能建任务')
+    await waitJob(engine)
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('the safety snapshot must not garbage-collect the blobs a restore just fetched', async () => {
   const fixture = buildHome()
   try {

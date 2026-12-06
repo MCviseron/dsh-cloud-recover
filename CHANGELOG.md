@@ -5,6 +5,24 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.13] — 2026-12-06
+
+**修复活跃会话闸门报错时"只有一行红字、没有『仍要继续』按钮"的问题。**
+
+### 根因
+
+0.1.3 引入的闸门是在 \`restoreSnapshot()\` 内部（任务体里）抛出的，而前端设计的"仍要继续（我知道）"按钮只在收到**同步 HTTP 409** 时才出现。于是实际表现是：apply 被正确拦住，但错误只能落到概览的任务行里，恢复区没有任何放行入口——用户被卡住。
+
+### Fixed
+
+- **闸门提前到建任务之前同步检查**：\`engine.startRestore()\` 在 \`mode === 'apply'\` 且未带 \`acknowledgeActiveSessions\` 时先数一次活跃会话，命中就抛 409（带 \`code: ACTIVE_SESSIONS\` 与 \`activeSessions\` 计数），前端据此显示「仍要继续」。
+- \`restoreSnapshot()\` 内的同类检查保留为第二道保护。
+- 明确 **dry-run 不参与该闸门**（它全程只读，本来就在闸门之前返回）。
+
+### 回归
+
+- 测试 33 → 34：\`the active-session gate answers synchronously, and never blocks a dry-run\`——同一份活跃会话夹具下，dry-run 能起任务、apply 未确认时\`同步抛 409\`且**不启动任务**、显式确认后能起任务。
+
 ## [0.1.12] — 2026-12-06
 
 **修复一个会让恢复"看起来成功、其实几乎没写进去"的严重缺陷**：安全快照触发的垃圾回收，把恢复刚预下载到本地的 blob 全删了。
@@ -277,6 +295,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.13]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.9...v0.1.10
