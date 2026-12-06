@@ -1,0 +1,44 @@
+# 兼容巡检报告
+
+| | |
+|---|---|
+| 巡检日期 | 2026-12-06 |
+| DSH 版本 | 0.2.2-rc.5（`app.asar/package.json` 与 `app.asar/dsh/package.json` 一致） |
+| @deepseek-ai/dsh dist-tags | latest **0.2.2-rc.5** ｜ next 0.2.2-rc.5 ｜ alpha 0.2.3-alpha.4 |
+| @deepseek-ai/cordis | 本机 4.1.0 ｜ latest **4.1.0** ｜ next 4.2.0-alpha.3（alpha，不跟进） |
+| ssh2 | 本机 **1.17.0** ｜ latest 1.17.0 |
+| 结论 | **无需要跟进的版本更新**；本轮发现并修复一处文档漂移 |
+
+## 逐项核对
+
+| 检查项 | 本机结果 | 结论 | 动作 |
+|---|---|---|---|
+| DSH 版本（app / dsh core） | 0.2.2-rc.5 / 0.2.2-rc.5 | 与 npm latest 一致，无更新 | 无 |
+| cordis（peerDependency `*`） | 4.1.0 = latest | 兼容 | 无 |
+| ssh2（dependency `^1.17.0`） | 1.17.0 = latest | 兼容 | 无 |
+| engines.node | `^22.19.0 \|\| >=24`；本机 v22.19.0 | 满足 | 无 |
+| 侧栏槽位 `sidebar.panellist` / `main` | 侧栏页面在运行中的 GUI 正常渲染，注册 2 处（`scripts/check-client.mjs` 静态体检通过） | 槽位名与注册形状未变 | 无 |
+| `apply(ctx, config)` 第二实参 | 宿主入口按 `apply(ctx, rawConfig)` 读取 `dshHome/dataDir/configDir`，实跑正常（`test/entry.test.mjs` 真调 apply 并通过） | 未变 | 无 |
+| Host 清理钩子 `ctx.effect(() => dispose)` | 宿主启动/停止正常，调度器与 HTTP 服务随之释放 | 未变 | 无 |
+| 入口导出 `name` / `apply` / `DEFAULT_CONFIG` | `test/entry.test.mjs` 断言通过 | 未变 | 无 |
+| ssh2 API 实际使用面 | `Client` / `sftp()` / `fastPut` / `fastGet` / `readdir` / `stat` / `rename` / `unlink` / `readFile` / `writeFile` / `attrs` 在今日的真实上传与 repair 中全部成功执行 | 形态未变 | 无 |
+| ssh-keygen 可用性 | `C:\Windows\System32\OpenSSH\ssh-keygen.exe` 存在；插件已自建 ed25519 密钥对并成功用于 SFTP | 满足 | 无 |
+| 路由：代码 vs 契约 §5 | 代码 16 条；契约缺 `POST /repair` | **漂移** | 已补契约 §5 与 Job 对象字段 |
+| 字段名（bytes / volatile / skipped / lastRunAt / passwordSet / legacyBlobs / kdfSalt / knownSalts / blobCacheTtlHours / temporaryBlobs / lastSweepAt / restoreActiveWindowMinutes） | 全部出现在契约中 | 一致 | 无 |
+| 字段名 `aborted` | 代码在 job 对象中下发，契约未记 | **漂移** | 已在 Job 对象补 `updatedAt` / `aborted` 及语义说明 |
+| `node --check`（lib/\*.js、scripts/\*.mjs） | 全部通过 | 通过 | 无 |
+| `node --test "test/\*.test.mjs"` | 32 个用例全绿 | 通过 | 无 |
+| `npm pack --dry-run` | 打包清单包含 docs/ 与 scripts/ | 通过 | 无 |
+
+## 本轮改动
+
+1. `docs/CONTRACT.md`：§5 新增 `POST /repair` 行（含请求体与 job 结果形状）、`type` 枚举加 `repair`、Job 对象加 `updatedAt` / `aborted` 与并行风险说明。
+2. `CHANGELOG.md`：新增「未发布」段记录上述修复。
+
+**未改动任何 `lib/` 代码**——本轮没有发现版本或 API 层面的不兼容。
+
+## 备注
+
+- 提醒里"本仓库没有 .git 与 .github"的前提已过时：现有远端 `MCviseron/dsh-cloud-recover`、CI（`ci.yml`）与 OIDC 发布流水线（`publish.yml`），npm 已发行至 0.1.11。
+- 本轮按提醒要求**未打 tag、未发布**。上述文档修复若要随版本发出，建议下一个 patch 版本一并带上。
+- 未执行任何 `apply` 恢复，未发起全量上传备份，未调用 `POST /remote/test`（本轮无需真机验证远端）。

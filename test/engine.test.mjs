@@ -583,6 +583,49 @@ test('an aborted restore stops instead of running to completion', async () => {
   }
 })
 
+test('the safety snapshot must not garbage-collect the blobs a restore just fetched', async () => {
+  const fixture = buildHome()
+  try {
+    // 目标文件在本机不存在：它的 blob 只能来自远端，因此一定会被阶段 A 预下载，
+    // 而它在本地没有任何清单引用——旧实现里安全快照的 prune 会把它当垃圾删掉。
+    const body = Buffer.from('only-in-the-cloud')
+    const sha = sha256Buffer(body)
+    const relative = 'sessions/ws/recovered/session.v4.jsonl'
+    const manifest = {
+      version: 1, id: 'snap-gc-bug', kind: 'manual', createdAt: '2026-12-06T00:00:00.000+08:00', createdAtMs: 1,
+      host: 'w', dshHome: fixture.home, profile: 'desktop', scopes: ['sessions'],
+      stats: { files: 1, bytes: body.length, sessions: 1, workspaces: 0, plugins: 0, bundles: 0, tasks: 0 },
+      encryption: { enabled: false },
+      files: [{ p: relative, h: sha, s: body.length, m: 1 }],
+    }
+    const store = new LocalStore(fixture.dataDir).ensure()
+    const fake = {
+      configured: true,
+      async connect() {},
+      snapshotPath: (id) => '/fake/snapshots/' + id + '.json',
+      async readFile() { return JSON.stringify(manifest) },
+      async download(remotePath, localPath) { writeFileSync(localPath, body) },
+      async unlink() { return true },
+      bucketIndex: async () => new Set(),
+      blobExists: async () => true,
+      blobPath: (s) => '/fake/' + s + '.dcr',
+      close() {},
+    }
+    const paths = { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }
+    // localRetention 压到最小，让安全快照确实会走 prune 分支
+    const config = sanitise({ localRetention: 1, encryption: { enabled: false } })
+    const result = await restoreSnapshot({
+      paths, config, store, transport: fake, id: manifest.id, where: 'cloud',
+      mode: 'apply', confirm: 'RESTORE', verify: true, passphrase: '',
+      acknowledgeActiveSessions: true, log: () => {},
+    })
+    assert.equal(result.failedCount, 0, '安全快照不得删掉刚预下载的 blob（否则这里会是 1）')
+    assert.equal(readFileSync(join(fixture.home, relative), 'utf8'), body.toString(), '文件必须真的写出来')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('a job stuck with no progress is reaped so the slot frees up', async () => {
   const fixture = buildHome()
   try {

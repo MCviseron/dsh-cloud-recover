@@ -193,6 +193,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 409 `ACTIVE_SESSIONS` / 507 `ENOSPC_PREFLIGHT`（见下） |
 | GET | `/job` | — | `{ ok, job:Job \| null }` |
 | POST | `/job/cancel` | — | `{ ok, job }`（`state` 变 `cancelled` 并释放任务槽）；没有运行中任务时 400 |
+| POST | `/repair` | `{ id, where?:'local'\|'cloud', mode?:'dry-run'\|'apply', olderThanMs?:number, passphrase?:string }` | `{ ok, jobId }`（默认 dry-run）；job 结果 `{ checked, broken:[sha], repaired:[sha], unrepairable:[string] }` |
 | POST | `/materialize` | `{ id, outPath?:string }` | `{ ok, path, bytes }`（本地 blob 重组为明文 tar.gz） |
 | GET | `/keypair` | — | `{ ok, publicKey, fingerprint }` |
 | POST | `/keypair/rotate` | — | `{ ok, publicKey, fingerprint }` |
@@ -200,12 +201,13 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | GET | `/logs?lines=200` | — | `{ ok, lines:[string] }` |
 | POST | `/datadir` | `{ path:string }` | `{ ok, from, to, copied, bytes, oldKept, restartRequired }`；目标在 `~/.dsh` 内、或目标已有同名条目时 4xx |
 
-**Job**：单任务槽位。
+**Job**：单任务槽位。`aborted` 为真表示循环收到中断信号（看门狗判死或用户取消）——只改 `state` 不置该标记时循环仍在跑，会造成两个任务并行。
 
 ```json
-{ "id": "job-...", "type": "backup|restore", "state": "running|done|failed|cancelled",
+{ "id": "job-...", "type": "backup|restore|repair", "state": "running|done|failed|cancelled",
   "phase": "scan|hash|upload|manifest|prune|download|verify|extract|safety",
   "percent": 42, "message": "上传 12/261", "startedAt": 1796300403120,
+  "updatedAt": 1796300405120, "aborted": false,
   "finishedAt": 0, "result": {}, "error": "" }
 ```
 

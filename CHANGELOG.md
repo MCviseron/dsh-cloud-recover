@@ -5,6 +5,41 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.12] — 2026-12-06
+
+**修复一个会让恢复"看起来成功、其实几乎没写进去"的严重缺陷**：安全快照触发的垃圾回收，把恢复刚预下载到本地的 blob 全删了。
+
+### 根因
+
+0.1.2 把 `apply` 改成三段式（① 预下载并校验全部 blob → ② 落 `pre-restore` 快照 → ③ 纯本地回填）。但第 ② 步调用的 `createSnapshot()` 末尾会无条件执行 `store.prune(config.localRetention)` → `gc()`，而 `gc()` 的判据是"没有被任何**本地**清单引用"：
+
+- ① 刚下载的云端 blob 此刻**没有任何本地清单引用**（引用它们的清单还在云端）；
+- 于是 ② 把它们当成孤儿全部删除；
+- ③ 读不到 blob，逐条 ENOENT。
+
+实测后果：11322 个文件的云端快照只写回 1955 个（17%），而那 1955 个恰好是"本机本来就有同内容文件"的部分——所以 `~/.dsh` 看起来"没被覆盖"，其实是因为写进去的都是完全相同的字节。**任务还显示 `done`**，因为单文件失败只被计数，不会让任务抛错。
+
+本地快照恢复不受影响（它的 blob 本来就被本地清单引用着）。
+
+### Fixed
+
+- **恢复流程的安全快照不再 GC**：`createSnapshot({ prune: false })`；并且把本次恢复要用的全部 sha 作为 `keepExtra` 传给 `store.gc()`/`prune()` 作为第二道保护——即使别处触发 prune，也删不掉正在恢复的数据。
+- **失败清单落日志**：原来只打印"失败 N"，现在把前 20 条失败原因逐条写入 `recover.log`，超过的部分注明剩余数量。
+- **文档漂移**（本周巡检发现）：
+  - `docs/CONTRACT.md` §5 补齐 `POST /repair`（0.1.9 实现了路由但没写进契约）；
+  - **Job** 对象补 `updatedAt` 与 `aborted`，并写明"只改 `state` 不置 `aborted` 会导致两个任务并行"；
+  - `type` 枚举补 `repair`。
+- 新增 `docs/COMPAT-REPORT.md`：本轮兼容巡检的逐项记录（DSH 0.2.2-rc.5 / cordis 4.1.0 / ssh2 1.17.0，均无更新）。
+
+### 回归
+
+- 测试 32 → 33：`the safety snapshot must not garbage-collect the blobs a restore just fetched`。**这条测试经过反向验证**：把两道保护都去掉，它变红（`failedCount` 期望 0、实际 1）；装回去，全绿。
+
+### 两个使用建议（不是代码缺陷）
+
+- `localRetention` 默认 3，而 `cloudRetention` 默认 15：本地快照很容易被安全快照挤掉。恢复前想保住"当前状态"，可先把 `localRetention` 调大。
+- 恢复时若 DSH 正在运行，当前会话文件被占用会写失败（那 9 个失败文件多半是这个原因）。稳妥做法是先退出 DSH 再恢复。
+
 ## [0.1.11] — 2026-12-05
 
 补上 0.1.5 欠的那半个功能：临时缓存的保留时长此前**只有配置项、没有输入框**，只能手改 `config.json`。
@@ -242,6 +277,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.12]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.11...v0.1.12
 [0.1.11]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.8...v0.1.9
