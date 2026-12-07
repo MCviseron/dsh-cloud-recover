@@ -723,6 +723,43 @@ test('a successful apply schedules the automatic restart when enabled', async ()
   }
 })
 
+test('cloud snapshot list is cached for 30s and invalidated by mutations', async () => {
+  const fixture = buildHome()
+  try {
+    const cloudConfig = sanitise({ ...config, remote: { ...config.remote, host: 'fake.example', authMode: 'password' } })
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config: cloudConfig, log: () => {} })
+    let listCalls = 0
+    const fake = {
+      configured: true,
+      base: '/fake',
+      async connect() {},
+      async listManifests() {
+        listCalls += 1
+        return [{ id: 'snap-1', kind: 'auto', createdAtMs: 1, files: [], stats: {} }]
+      },
+      async readFile() { return null },
+      async deleteSnapshot(id) { return true },
+      async listFullManifests() { return [] },
+      async blobShas() { return [] },
+      async unlink() { return false },
+      snapshotPath: (id) => '/fake/' + id + '.json',
+      metaPath: (id) => '/fake/' + id + '.meta',
+      blobPath: (s) => '/fake/' + s,
+      close() {},
+    }
+    engine.remoteTransport = fake
+    const first = await engine.snapshotList()
+    const second = await engine.snapshotList()
+    assert.equal(listCalls, 1, '30 秒内的第二次读必须命中缓存')
+    assert.deepEqual(first, second)
+    await engine.deleteSnapshot({ id: 'snap-1', where: 'cloud' })
+    await engine.snapshotList()
+    assert.equal(listCalls, 2, '删除云端快照后缓存必须作废并重新拉取')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('a job stuck with no progress is reaped so the slot frees up', async () => {
   const fixture = buildHome()
   try {

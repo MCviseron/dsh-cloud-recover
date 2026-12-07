@@ -5,6 +5,26 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.18] — 2026-12-07
+
+侧栏首屏加载慢的修复：实测冷启动 `/status` 要 4.9 秒（SSH 握手），热了之后每次开页面仍要 ~2 秒（列云端快照 ~880ms + 读策略 ~250ms）。
+
+### Fixed
+
+- **云端快照列表加 30 秒缓存**：`/snapshots` 的 cloud 部分不再每次都走一串 SFTP 往返。
+- **云端策略读取加 30 秒缓存**：`/policy` 与 `/status.policy` 共享同一份缓存。
+- **缓存作废点**：上传完成、删除快照、修改策略、修复任务——任一发生立即作废，侧栏 30 秒内仍能看到最新状态。
+- **前端首屏并行**：`/policy` 不再排在 `/status` `/snapshots` 之后串行等待，与它们同批发出（`/config` 仍需 `/status` 做种子）。
+
+### 不变
+
+- 冷启动那 ~4 秒省不掉：SSH 握手必须发生一次；远端探测本就有 30 秒缓存。
+- 所有接口语义与返回结构不变，只是快了。
+
+### 回归
+
+- 测试 46 → 47：`cloud snapshot list is cached for 30s and invalidated by mutations`（第二次读命中缓存、删除云端快照后缓存作废并重新拉取）。
+
 ## [0.1.17] — 2026-12-07
 
 补 0.1.16 的一处范围不一致：服务端与契约允许云端保留份数 1–365，而侧栏输入框仍限制在 1–100。
@@ -382,6 +402,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.18]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.14...v0.1.15

@@ -320,6 +320,7 @@ exports.apply = function (ctx) {
   （`expectedVersion` 不符 → 409 `POLICY_CONFLICT`，响应带 `current`），避免两台机器静默互相覆盖。
 - prune 必须尊重**宽限期**：比 `graceMinutes`（默认 30，范围 0–1440）更新的快照不删——A 刚上传、B 立刻按旧策略
   跑清理也不会删掉它；`pruneCloud` 的返回值带 `retention` 与 `protectedByGrace`。
+- **首屏读缓存 30 秒**：云端快照列表（§§/snapshots§§ 的 cloud 部分）与云端策略读取（§§/policy§§、§§/status.policy§§）各缓存 30 秒，避免侧栏每次打开都走一串 SFTP 往返；**上传、删除快照、修改策略、修复任务都会立即作废缓存**。§§/status§§ 的远端探测沿用同一 30 秒缓存。
 - **本机设置不上云**：`localRetention`（本机磁盘留几份）、`blobCacheTtlHours`、内容集范围等仍留在各机自己的配置里，
   它们描述的是本机资源而不是共享状态；`cloudRetention` 只作为首次/离线回退值。
 - 临时 blob 清理（`blobCacheTtlHours`，单位小时，默认 1，范围 1–720）有三类保护，任一成立就整轮跳过：
