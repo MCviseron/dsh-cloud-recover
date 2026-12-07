@@ -53,6 +53,22 @@
 
 不冲突，但别把本插件的 `remote.root` 和其他工具的目录混在一起——清理只发生在它自己的命名空间里（`snapshots/*.json` 与不再被引用的 `store/*`）。
 
+**两台机器连同一台服务器，保留份数算谁的？**
+
+算**云端的**。服务器上有 `<remote.root>/policy.json`：`{ schema:1, version, cloudRetention, graceMinutes, updatedAt, updatedBy }`——谁改都改同一份，另一台机器下次读到就是你设的值。
+
+但有三件事要说清：
+
+- **首次不自动创建**：没人保存过策略时，各机各按自己配置里的 `cloudRetention` 跑（`GET /policy` 的 `source: 'local'`），插件不会因为"某台机器先跑了一次备份"就替别人定标准；
+- **读不到就跳过清理**：服务器连不上或没权限时 `source: 'unreachable'`，这一次的云端清理直接跳过，不会拿默认值去删别人的快照；
+- **写入带版本校验**：改的时候带上 `expectedVersion`，版本不符返回 409 `POLICY_CONFLICT`（响应带 `current`），所以两台机器同时改不会静默互相覆盖。
+
+**我把保留份数改小了，会不会马上删掉快照？**
+
+会——下一次云端清理就按新值来。但**宽限期内的新快照受保护**：比 `graceMinutes`（默认 30 分钟，范围 0–1440）更新的快照不会因为超额被删，所以 A 机器刚上传一份、B 机器立刻按旧策略跑清理也删不掉它。清理结果里 `retention` 是本次采用的份数，`protectedByGrace` 是被宽限期保下来的 id。
+
+动手前建议先看一眼 `GET /policy`（或侧栏策略区）：`version` 是不是你刚写的那个、`source` 是 `policy`（云端策略生效）/ `local`（还没人保存过，用的是本机值）/ `unreachable`（这次不会清理）。另外记住 `localRetention` 是本机磁盘的事，仍然各机自己管。
+
 ## 数据与位置
 
 **数据目录为什么不在 `~/.dsh` 里？**

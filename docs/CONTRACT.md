@@ -46,7 +46,7 @@ dsh-cloud-recover/
   backupTime: '22:00',           // 本机时间 HH:MM
   catchUp: true,                 // 启动时若今天该跑还没跑，补一次
   localRetention: 14,            // 本地快照保留条数
-  cloudRetention: 30,            // 云端快照保留条数
+  cloudRetention: 30,            // 云端保留份数的**首次/离线回退值**；服务器上有 policy.json 时以它为准（见 §5 /policy）
   uploadEnabled: true,           // 生成快照后是否上传云端
   blobCacheTtlHours: 1,          // 临时 blob 缓存 TTL（小时，范围 1–720）：无本地快照引用的下载内容闲置多久后清理；旧键 blobCacheTtlMinutes 自动按 ceil(分钟/60)、最小 1 迁移
   emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
@@ -188,7 +188,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 
 | 方法 | 路径 | 请求体 | 响应要点 |
 |---|---|---|---|
-| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlHours, lastSweepAt }, restart:{ exePath, source }, config, serverTime }` |
+| GET | `/status` | — | `{ ok, plugin:{name,version}, runtime:{ scheduleEnabled, backupTime, nextRunAt, lastRunAt, lastResult, catchUp, job }, paths:{dshHome,dataDir,profile,remoteRoot,logPath}, key:{exists,publicKey,fingerprint,path}, local:{snapshots,bytes,last}, remote:{configured,reachable,error,remoteRoot,freeBytes}, guard, cache:{ temporaryBlobs, temporaryBytes, ttlHours, lastSweepAt }, restart:{ exePath, source }, policy:{ ok, found, source, cloudRetention, graceMinutes, version, updatedAt, updatedBy, error, localFallback }, config, serverTime }` |
 | GET | `/config` | — | `{ ok, config }`（脱敏） |
 | PUT | `/config` | 部分 config | `{ ok, config }`（脱敏） |
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
@@ -205,6 +205,8 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | GET | `/logs?lines=200` | — | `{ ok, lines:[string] }` |
 | POST | `/datadir` | `{ path:string }` | `{ ok, from, to, copied, bytes, oldKept, restartRequired }`；目标在 `~/.dsh` 内、或目标已有同名条目时 4xx |
 | POST | `/system/restart` | `{ delaySeconds?:number }`（默认 2） | `{ ok, scriptPath, logPath, exePath, source, delaySeconds }`；推断不出可执行文件时 409 `RESTART_TARGET_UNKNOWN`（提示填配置 `restartExePath`） |
+| GET | `/policy` | — | `{ ok, found, source:'policy'\|'local'\|'unreachable', cloudRetention, graceMinutes, version, updatedAt, updatedBy, error, localFallback }` |
+| PUT | `/policy` | `{ cloudRetention, graceMinutes, expectedVersion }` | 与 GET 同形；`expectedVersion` 不符返回 409 `POLICY_CONFLICT`（响应带 `current`）；`cloudRetention` 夹取 1–365（与本机 `cloudRetention` 范围一致）、`graceMinutes` 夹取 0–1440（默认 30） |
 
 **Job**：单任务槽位。`aborted` 为真表示循环收到中断信号（看门狗判死或用户取消）——只改 `state` 不置该标记时循环仍在跑，会造成两个任务并行。
 
@@ -312,6 +314,14 @@ exports.apply = function (ctx) {
   不得直接删掉文件。`preRestoreSnapshot: false` 时不落安全快照、结果里 `preRestoreSnapshot` 为 `null`（代价：
   全量扫描 + 落盘要几十秒，且可能在 `localRetention` 边界触发本地清理）。
 - 清理（prune）只删本插件命名空间内的 `snapshots/*.json` 与不被任何保留清单引用的 `store/*`。
+- 云端保留策略以**服务器上的 `policy.json`** 为准（`{ schema:1, version, cloudRetention, graceMinutes, updatedAt, updatedBy:{host,dshHome} }`），
+  三条语义：① **首次不自动创建**——读不到就沿用本机 `config.cloudRetention`（`source: 'local'`），直到有人显式保存；
+  ② **读不到就跳过清理**（`source: 'unreachable'`），绝不用默认值去删别人的快照；③ 写入带版本校验
+  （`expectedVersion` 不符 → 409 `POLICY_CONFLICT`，响应带 `current`），避免两台机器静默互相覆盖。
+- prune 必须尊重**宽限期**：比 `graceMinutes`（默认 30，范围 0–1440）更新的快照不删——A 刚上传、B 立刻按旧策略
+  跑清理也不会删掉它；`pruneCloud` 的返回值带 `retention` 与 `protectedByGrace`。
+- **本机设置不上云**：`localRetention`（本机磁盘留几份）、`blobCacheTtlHours`、内容集范围等仍留在各机自己的配置里，
+  它们描述的是本机资源而不是共享状态；`cloudRetention` 只作为首次/离线回退值。
 - 临时 blob 清理（`blobCacheTtlHours`，单位小时，默认 1，范围 1–720）有三类保护，任一成立就整轮跳过：
   **有任务在运行**（blob 可能正被读取）、**本地库存在 `.download-*.part`**（有下载正在进行）、**未超过 TTL**。
   只处理 `local/store` 下**未被任何本地清单引用**的过期 blob。TTL 从**最后一次使用**起算，而不是从下载完成

@@ -179,6 +179,7 @@ node scripts/dcr.mjs --help      # 子命令与参数的权威说明
 
 - [ ] 目标快照 id 记对了（`snap-YYYYMMDD-HHMMSS`，注意日期与时间都是**本机时间**）
 - [ ] 先 `dry-run` 通过（口令对、blob 全、哈希对）
+- [ ] 看过 `GET /policy`：`source` 是 `policy`（云端策略生效）、`local`（还没人保存过，用本机值）还是 `unreachable`（这次云端清理会跳过，不会删任何快照）；`version` / `graceMinutes` 符合预期
 - [ ] 当前 DSH 已退出（或即将退出），避免边恢复边写
 - [ ] 磁盘够：将被覆盖的数据 + 快照内容，两边都要放得下
 - [ ] 记下恢复结果里的 `preRestoreSnapshot` id（出问题按 §4 回退）

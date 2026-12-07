@@ -5,6 +5,37 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.16] — 2026-12-07
+
+**云端保留份数改为以服务器上的 `policy.json` 为准**，两台机器连同一台服务器时不再互相踩策略。
+
+### Added
+
+- 服务器新增 `policy.json`：`{ schema, version, cloudRetention, graceMinutes, updatedAt, updatedBy:{host,dshHome} }`。
+- 新路由 `GET /policy` 与 `PUT /policy`（写入带版本校验）；`GET /status` 新增 `policy` 字段（含 `source`）。
+- 设置「存储」里「云端保留份数」改为读云端值 + 修改入口，并显示来源（哪台机器、什么时候改的）。
+
+### 三条语义（都是防误删）
+
+1. **首次不自动创建**：读不到 `policy.json` 就沿用本机 `cloudRetention`（`source: local`），避免"哪台机器先跑备份，就用它本地的值当云端标准"。
+2. **读不到就跳过清理**：服务器不可达时（`source: unreachable`）本次不做云端清理——宁可少清一次，也不拿猜测的值删别人的快照。
+3. **写入带版本校验**：两台机器同时改时后者得到 409 `POLICY_CONFLICT`（响应带 `current`），不静默覆盖。
+
+### Added（宽限期）
+
+- `graceMinutes`（默认 30，范围 0–1440）：比它更新的快照不参与清理，其 blob 也不会被 GC。这样 A 刚上传、B 立刻按旧策略跑清理，也删不掉它。
+- `pruneCloud` 返回值新增 `retention` 与 `protectedByGrace`。
+
+### 边界
+
+- 范围夹取：云端 `cloudRetention` 1–365（与本机配置一致），`graceMinutes` 0–1440。
+- **本机设置不上云**：`localRetention`、缓存 TTL、内容范围仍留在各机配置里——它们描述本机资源，不是共享状态。
+- 现有云端快照不受影响：策略值只要 ≥ 当前份数就一份不删，也不重传任何 blob。
+
+### 回归
+
+- 测试 41 → 46：夹取范围、"缺策略时不自动创建"、"不可达时报错而非给默认值"、"版本冲突不写一个字节"、"宽限期内的快照与其 blob 都受保护"。
+
 ## [0.1.15] — 2026-12-07
 
 三个实机问题：重启没真的重启、恢复不彻底（孤儿会话）、安全快照无法关闭。
@@ -342,6 +373,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.16]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.12...v0.1.13
