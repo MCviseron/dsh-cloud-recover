@@ -5,6 +5,15 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.17] — 2026-12-07
+
+补 0.1.16 的一处范围不一致：服务端与契约允许云端保留份数 1–365，而侧栏输入框仍限制在 1–100。
+
+### Fixed
+
+- 侧栏「云端保留份数」的校验、提示文案与输入框上限统一为 **1–365**（与 `lib/policy.js` 的 `RETENTION_MAX` 及契约 §5 一致）。
+- 0.1.16 的行为不受影响：服务端本来就接受 1–365，只是界面把大于 100 的值挡在了本地；现在两端一致。
+
 ## [0.1.16] — 2026-12-07
 
 **云端保留份数改为以服务器上的 `policy.json` 为准**，两台机器连同一台服务器时不再互相踩策略。
@@ -373,6 +382,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.17]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.13...v0.1.14
