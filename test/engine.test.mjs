@@ -13,6 +13,7 @@ import { sanitise } from '../lib/config.js'
 import { deriveKey, newSalt, openBuffer, sealBuffer, sha256Buffer } from '../lib/crypto.js'
 import { repairCloudBlobs } from '../lib/repair.js'
 import { Engine } from '../lib/engine.js'
+import { createSnapshot } from '../lib/archive.js'
 import { ensureDownloadSpace, missingDownloadBytes, restoreSnapshot } from '../lib/restore.js'
 import { LocalStore } from '../lib/store.js'
 
@@ -755,6 +756,50 @@ test('cloud snapshot list is cached for 30s and invalidated by mutations', async
     await engine.deleteSnapshot({ id: 'snap-1', where: 'cloud' })
     await engine.snapshotList()
     assert.equal(listCalls, 2, '删除云端快照后缓存必须作废并重新拉取')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('a backup with upload runs the cloud prune step instead of crashing', async () => {
+  // 回归：0.1.16 把 cloudPruneOptions 的引用放进了 uploadSnapshot，参数却加在
+  // createSnapshot 上——每次带上传的备份都会 ReferenceError，本地清理也永远跑不到。
+  const fixture = buildHome()
+  try {
+    const store = new LocalStore(fixture.dataDir).ensure()
+    let uploaded = 0
+    const fake = {
+      configured: true,
+      base: '/fake',
+      async connect() {},
+      async ensureDir() {},
+      async ensureDirCached() {},
+      async bucketIndex() { return new Set() },
+      async blobExists() { return false },
+      blobPath: (sha) => '/fake/' + sha,
+      snapshotPath: (id) => '/fake/' + id + '.json',
+      metaPath: (id) => '/fake/' + id + '.meta',
+      async upload() { uploaded += 1; return true },
+      async writeFile() { return true },
+      async unlink() { return true },
+      // 给一份旧清单，让 pruneCloud 真的算一遍（空清单它会安全跳过，测不到这一步）
+      async listFullManifests() { return [{ id: 'snap-old', createdAtMs: 1, files: [] }] },
+      async blobShas() { return [] },
+      async readFile() { return null },
+      async freeBytes() { return 1e9 },
+      close() {},
+    }
+    const result = await createSnapshot({
+      paths: { home: fixture.home, dataDir: fixture.dataDir, configDir: fixture.dataDir, profile: 'desktop' },
+      config: sanitise({ uploadEnabled: true, encryption: { enabled: false } }),
+      store, transport: fake, kind: 'manual', upload: true,
+      cloudPruneOptions: { cloudRetention: 3, graceMinutes: 30 },
+      log: () => {},
+    })
+    assert.ok(uploaded >= 1, '必须真的上传了 blob')
+    assert.ok(result.upload, '结果里要带上传信息')
+    assert.equal(result.upload.prune.skipped, undefined, '给了策略值就必须真的跑云端清理')
+    assert.deepEqual(result.upload.prune.deleted, [], '只有一份旧快照，不该删任何东西')
   } finally {
     rmSync(fixture.root, { recursive: true, force: true })
   }
