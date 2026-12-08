@@ -5,6 +5,23 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.19] — 2026-12-08
+
+**修复：带上传的备份必然崩溃**。0.1.16 把云端保留策略接进上传流程时，cloudPruneOptions 的**使用**写进了 uploadSnapshot，**参数**却加在了 createSnapshot 的签名上——每次带上传的备份都在云端清理步骤抛 ReferenceError，其后的云端清单日志、本地清理全部跑不到。
+
+### 影响
+
+- 12-07 22:00 的自动备份即中招：快照本体、blob 上传、云端清单都成功了，但任务被标记为失败，**本地清理没执行**（这就是 localRetention=3 却出现 4 份本地快照的原因）。
+- 数据没有丢失；下一次备份成功后清理会自动回到保留条数。
+
+### Fixed
+
+- cloudPruneOptions 参数移到真正使用它的 uploadSnapshot 签名上，并由 createSnapshot 转发。
+
+### 回归
+
+- 测试 47 → 48：a backup with upload runs the cloud prune step instead of crashing——之前所有测试都跑在 uploadEnabled: false 上，这条补上了带上传备份的路径。
+
 ## [0.1.18] — 2026-12-07
 
 侧栏首屏加载慢的修复：实测冷启动 `/status` 要 4.9 秒（SSH 握手），热了之后每次开页面仍要 ~2 秒（列云端快照 ~880ms + 读策略 ~250ms）。
@@ -402,6 +419,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.1.19]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.15...v0.1.16
