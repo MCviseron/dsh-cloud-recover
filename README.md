@@ -20,6 +20,7 @@
 - ♻️ **一键恢复**：先 `dry-run` 下载 + 解密 + 校验（不写任何文件）；`apply` 前自动落一份 kind 为 `pre-restore` 的**普通本地快照**（内容寻址去重，通常几乎不额外占空间），其 id 出现在恢复结果的 `preRestoreSnapshot` 字段里——要回退，就用同一套恢复/导出路径对那份快照操作。
 - 🧯 **恢复成功后自动重启（可关）**：`apply` 走三段式（先下齐并校验 blob → 落 `pre-restore` 快照 → 纯本地回填），**不再因"有会话正在写"拦截**（结果里的 `liveSessions` 只是提示）；`autoRestartAfterRestore`（默认开）会在成功后安排 3 秒后重启，走 `POST /system/restart` 同一套机制——`cmd /c start /b powershell …`（**不 detached**）无控制台窗口地结束进程再拉起 GUI，并校验助手真的写了日志（结果给 `autoRestart` / `autoRestartError`；推断不出可执行文件时填 `restartExePath`）。磁盘放不下要下载的 blob 仍返回 **507**（留 64 MB 余量），正在跑的备份/恢复可用 `POST /job/cancel` 中止。
 - 🧺 **恢复是覆盖式 + 孤儿文件移入回收目录（可关）**：`apply` 只覆盖清单里出现的路径，快照之后多出来的文件会被**移入** `<dataDir>/restore-trash/<快照 id>/`（按相对路径保留层级，不是删除），枚举用与快照完全相同的 scope 规则、清单为空时跳过；结果给 `extraneousMoved` / `extraneousTrash`，关掉用 `restorePruneExtraneous`。安全快照也可关（`preRestoreSnapshot`，关掉时结果为 `null`）。
+- 🗂️ **快照列表折叠**：本地与云端两张表默认收起、只显示最新 2 条（最新在前），标题右侧各有「展开全部 N 条 / 收起」按钮独立控制；不足 2 条按实际数量显示。
 - 🧹 **保留策略**：本地 14 份、云端 30 份（可改），超出按清单清理本插件命名空间内的对象。
 - 🧾 **云端保留策略（`policy.json`，带版本校验与宽限期）**：保留份数与宽限期存在服务器上、连同一台服务器的机器共享——写入带 `expectedVersion`（冲突返回 409 `POLICY_CONFLICT`），首次不自动创建（沿用本机值），读不到就跳过清理；比 `graceMinutes`（默认 30 分钟）更新的快照不会被别人的清理删掉。`localRetention`、缓存 TTL、内容范围仍留在各机自己的配置里。
 - 🗄️ **临时缓存自动回收**：为校验/恢复临时下载、且**没有任何本地快照引用**的 blob，闲置 `blobCacheTtlHours`（默认 **1 小时**，可配 1–720）后自动清理；TTL 从**最后一次使用**起算（读命中会刷新 mtime），有任务在跑或有下载在进行时整轮跳过，只删 `local/store` 下无引用的过期 blob——快照与云端归档永不因此被删。老配置无需手动改：旧键 `blobCacheTtlMinutes` 会自动按 `ceil(分钟 / 60)`、最小 1 小时迁移。
