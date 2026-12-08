@@ -5,6 +5,21 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.1] — 2026-12-08
+
+### Fixed
+
+- **快照列表折叠不生效**：0.2.0 里 `snapshotTable` 算出了 `visible`，却仍然渲染 `rows`——按钮文案会变，行数不变。现在渲染 `visible`，并补一条静态回归测试守住这个错位。
+
+### Changed
+
+- **GitHub Release 改为 CI 自动创建**：`publish.yml` 在"npm 校验通过"之后从 `CHANGELOG.md` 提取该版本段落并 `gh release create`（已存在则跳过）；`permissions` 增加 `contents: write`。本地 `gh` 仅作为断网/补录历史版本的兜底。
+- 第 7 步同步改写：`docs/WORKFLOW.md` 与 `AGENT.md` 不再要求人工执行 gh 发布，原有 npm 发布链路（trustpublish）保持不变。
+
+### 回归
+
+- 测试 53 → 54：新增 `the table renders the visible rows, not the full list`（对 `snapshotTable` 的静态断言：必须 `visible.map`、不得 `rows.map`、空态也用 `visible.length`）。
+
 ## [0.2.0] — 2026-12-08
 
 ### Added
@@ -430,6 +445,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.2.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.19...v0.2.0
 [0.1.19]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.17...v0.1.18

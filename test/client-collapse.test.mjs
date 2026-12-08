@@ -46,6 +46,17 @@ test('fewer than two rows render as-is without error or placeholders', () => {
   assert.deepEqual(snapshotVisibleRows(null, false), [], 'null 也不应抛错')
 })
 
+test('the table renders the visible rows, not the full list', () => {
+  // 回归：0.2.0 里 snapshotTable 计算了 visible，却仍然渲染 rows，
+  // 结果"收起"只改了按钮文案、行数没变。这条静态断言守住那个错位。
+  const table = source.slice(source.indexOf('function snapshotTable'))
+  const body = table.slice(0, table.indexOf('function settingsBody'))
+  assert.match(body, /\.map\(function \(item\)/, '表格必须由 map 渲染')
+  assert.ok(body.includes('visible.map('), '渲染的必须是 visible，而不是 rows')
+  assert.ok(!/(^|[^.\w])rows\.map\(/.test(body), '不得直接渲染 rows（否则收起无效）')
+  assert.ok(body.includes('visible.length === 0'), '空态判断也要用 visible')
+})
+
 test('the input array is never mutated', () => {
   const rows = [row('old', 600), row('new', 60)]
   snapshotVisibleRows(rows, false)

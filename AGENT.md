@@ -17,7 +17,7 @@
 - **修复类补丁版（0.1.x）**：可直接发布，无需询问。
 - **新增功能的大版本（0.2.0 等）**：必须先征得用户同意。
 - npm 发布随 tag 触发（GitHub Actions trusted publishing，OIDC，无 token）。
-- GitHub Release 用 `gh` 补全（`D:\GitHubCLI\bin\gh.exe`，已加用户 PATH）；补全前可先触发镜像同步（npm PUT）。
+- GitHub Release 由 CI 自动创建（`publish.yml` 在 npm 校验通过后从 CHANGELOG 提取正文并 `gh release create`，已存在则跳过）；本地 `gh`（D:\GitHubCLI\bin）仅作断网/补录兜底。
 - release 正文只走 GitHub Release 与 CHANGELOG，**不写桌面文件**。
 
 ## 历史教训（为什么这些文档存在）

@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write          # 发布后创建 GitHub Release 需要
   id-token: write          # Trusted Publishing / provenance 必需
 
 jobs:
@@ -126,3 +126,31 @@ jobs:
             echo "- 版本已存在于 npm: `${{ steps.published.outputs.exists }}`"
             echo "- 认证方式: Trusted Publishing (OIDC)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # tag 即发布：release 正文从 CHANGELOG 对应版本段提取，已存在则跳过。
+      # 人工 gh 补录只作为断网/历史补写的兜底。
+      - name: Create GitHub Release from CHANGELOG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="$(node -p "require('./package.json').version")"
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "::notice title=跳过 release::$tag 已存在"; exit 0; fi
+          node -e "
+            const fs = require('fs');
+            const log = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const parts = log.split(/^## \[/m).slice(1);
+            for (const part of parts) {
+              const header = part.split('\n')[0];
+              const v = (header.match(/^([0-9.]+)\]?/) || [])[1];
+              if (v !== process.argv[1]) continue;
+              let body = part.slice(header.length + 1).replace(/\n## \[[0-9.]+\][\s\S]*$/, '');
+              fs.writeFileSync('.release-body.md', body.trim() + '\n');
+              console.log('body extracted for ' + v);
+              process.exit(0);
+            }
+            fs.writeFileSync('.release-body.md', '见 CHANGELOG.md\n');
+            console.error('CHANGELOG 缺少该版本段落，使用占位正文');
+          " "$ver"
+          gh release create "$tag" --title "$tag" --notes-file .release-body.md
+          echo "::notice title=release 已创建::$tag"
