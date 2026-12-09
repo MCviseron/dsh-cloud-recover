@@ -70,11 +70,16 @@ function printSnapshots(title, items) {
   }
 }
 
+// CLI 是一次性命令：跑完必须关掉 SSH 连接并退出，否则开着的 socket / keepalive
+// 定时器会吊住事件循环，进程不返回（list 之后光标卡住、要 Ctrl+C 就是这个）。
+let activeEngine = null
+
 function makeEngine(flags) {
   const seed = resolvePaths({ dshHome: flags.home, dataDir: flags['data-dir'] })
   const config = loadConfig(seed.dataDir)
   const paths = resolvePaths({ ...config, dshHome: flags.home || config.dshHome, dataDir: flags['data-dir'] || config.dataDir })
   const engine = new Engine({ paths, config, log: () => {} })
+  activeEngine = engine
   return engine
 }
 
@@ -225,8 +230,15 @@ function waitJob(engine, verbose = false) {
   })
 }
 
-main().catch((error) => {
-  console.error('失败：' + error.message)
-  if (error.code === 'ACTIVE_SESSIONS') console.error('提示：确认要覆盖时加 --acknowledge-active')
-  process.exitCode = 1
-})
+main()
+  .catch((error) => {
+    console.error('失败：' + error.message)
+    if (error.code === 'ACTIVE_SESSIONS') console.error('提示：确认要覆盖时加 --acknowledge-active')
+    process.exitCode = 1
+  })
+  .finally(() => {
+    // 关掉共享 SSH 连接（list/knownSalts 等会留下它），再退出。
+    try { activeEngine?.closeSharedTransport() } catch {}
+    // 留一个 tick 让 stdout  flush，再按已设置的退出码结束（verify 缺 blob=2 等）。
+    setImmediate(() => process.exit(process.exitCode || 0))
+  })

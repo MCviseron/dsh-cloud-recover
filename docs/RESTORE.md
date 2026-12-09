@@ -179,72 +179,30 @@ CLI 与插件 Host 解耦：它直接读同一份 `config.json` 与本地仓库�
 
 > **config.json 与 dataDir 的关系（容易踩）**：Host 把 `config.json` 写在固定的 `configDir`（`~/dsh-cloud-recover`），而 CLI 默认从 `dataDir` 读配置。默认两者相同，没问题；**若你迁移过数据目录**，`config.json` 仍在 `~/dsh-cloud-recover`，CLI 不带参数时也从这里读（正确）。但如果你显式 `--data-dir <迁移后的目录>`，CLI 会去那个目录找 `config.json`（那里没有）→ 读到空配置 → 连不上云端。迁移过数据目录时，**不要**用 `--data-dir` 指向新盘来找配置；让 CLI 用默认 `configDir` 读配置，它会自动按 `config.dataDir` 定位 blob。
 
-### 5.2 用哪个 node 跑（系统没装 node 怎么办）
+### 5.2 准备运行环境：装 Node.js（官方安装包自带 npm）
 
-CLI 是纯 Node ESM 脚本，需要一个 Node ≥ 22.19（`package.json` `engines`：`^22.19.0 || >=24`）。按可用性依次选：
+CLI 是纯 Node ESM 脚本，需要 **Node ≥ 22.19**（`package.json` 的 `engines`：`^22.19.0 || >=24`）。**最省事的做法就是装官方 Node.js**——官方安装包自带 npm，node 与依赖问题一并解决，不必折腾 DSH 自带的运行时。
 
-**① 系统已装 node**（最简单）：
-```sh
-cd <PLUGIN>
-node scripts/dcr.mjs list
-```
+1. **装 Node.js**：从 nodejs.org 下载 LTS（≥ 22.19）安装。装完 `node --version` 与 `npm --version` 都应可用。
+   - Windows：官方 .msi，安装后 node/npm 进 PATH。
+   - macOS：官方 .pkg，或 `brew install node`。
+   - Linux：发行版包管理器或 nodejs.org 二进制；注意发行版自带的可能过旧，需 ≥ 22.19。
+2. **准备插件依赖（ssh2）**：CLI **硬依赖 ssh2**（`lib/transport.js` 顶层 `import ssh2 from 'ssh2'`，engine→transport、dcr→engine），所以**任何命令——包括纯本地的 list / restore --where local / materialize——都需要 `<PLUGIN>/node_modules/ssh2` 存在**，缺它在 import 阶段就崩。
+   - 若 DSH 已在本机装过插件，依赖通常已在，直接跳到第 3 步。
+   - 若缺（全新机器 / 拷来的源码），在 `<PLUGIN>` 下装生产依赖（需网络与 registry）：
+     ```sh
+     cd <PLUGIN>
+     npm install --omit=dev
+     ```
+     ssh2 核心是纯 JS（依赖 asn1、bcrypt-pbkdf 均纯 JS）；可选原生加速 cpu-features 是 `try { require('cpu-features')() } catch {}`，缺它自动纯 JS 回退，不影响功能。
+3. **运行**：在 `<PLUGIN>` 下（或把脚本路径写全）：
+   ```sh
+   node scripts/dcr.mjs list
+   ```
 
-**② 系统没装 node —— 用 DSH 桌面端自带的 Electron 当 node（推荐，已实测）**：
-DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变量 `ELECTRON_RUN_AS_NODE=1` 后，该 exe 就变成一个纯 node 解释器，**无需系统安装 node、无需 dsh-runtimes**。本机实测 `ELECTRON_RUN_AS_NODE=1 "D:\DeepSeek Harness\DeepSeek Harness.exe" -e "console.log(process.version)"` 输出 `v24.21.0`，且用它跑 `scripts/dcr.mjs help`/`list` 均成功（ssh2 依赖正常解析）。
+> **为什么不再推荐 DSH 自带的 Electron-node / pnpm / dsh-runtimes node**：那些路径绕且各有坑——Electron 内嵌 node 不含 npm、dsh-runtimes 的 node 位于 `~/.dsh` 内部（正是灾难时可能缺失的目录）、自带 pnpm 又要经 Electron 启动。直接装官方 Node 最简单可靠，故本节以它为准。
 
-- **Windows exe 位置**（`lib/system.js` `commonInstallPaths` 的探测顺序，命中即用）：
-  1. `D:\DeepSeek Harness\DeepSeek Harness.exe`
-  2. `C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe`
-  3. `%LOCALAPPDATA%\Programs\DeepSeek Harness\DeepSeek Harness.exe`
-  4. `%PROGRAMFILES%\DeepSeek Harness\DeepSeek Harness.exe`
-  本机实测命中第 1 个。也可在 `config.json` 的 `restartExePath` 里看你自定义的路径。
-- **调用写法**（把 `<EXE>` 换成上面命中的路径，`<PLUGIN>` 换成 5.1 定位的目录）：
-  - PowerShell：
-    ```powershell
-    $env:ELECTRON_RUN_AS_NODE = "1"
-    & "<EXE>" "<PLUGIN>\scripts\dcr.mjs" list
-    ```
-  - cmd：
-    ```bat
-    set ELECTRON_RUN_AS_NODE=1
-    "<EXE>" "<PLUGIN>\scripts\dcr.mjs" list
-    ```
-  - Git Bash / MSYS：
-    ```sh
-    ELECTRON_RUN_AS_NODE=1 "/d/DeepSeek Harness/DeepSeek Harness.exe" "/d/.../scripts/dcr.mjs" list
-    ```
-  - **跑完记得清掉变量**（否则后续普通启动会变成 node 模式）：PowerShell `Remove-Item Env:ELECTRON_RUN_AS_NODE`；cmd `set ELECTRON_RUN_AS_NODE=`。
-- **macOS / Linux 的 Electron exe 路径**：`ELECTRON_RUN_AS_NODE` 机制跨平台通用，但本机只核实了 Windows。macOS 通常在 `/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness`、Linux 取决于安装方式——**具体路径待确认**（请在该机器上找到 DSH 主程序后套用同样的 `ELECTRON_RUN_AS_NODE=1 <主程序> <PLUGIN>/scripts/dcr.mjs ...` 写法）。
-
-**③ DSH 下载的运行时 node（备选，注意它可能在灾难时恰好缺失）**：
-`load_workspace_dependencies` 报告的 node 在 `<DSH home>/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe`（本机实测存在，v24.21.0）。**但它位于 `~/.dsh` 内部——正是你要恢复/可能已损坏的目录**，且是按需下载的运行时，全新或损坏的安装里可能没有。所以它只能当备选，不能当"无 node 环境"的可靠答案；可靠答案是 ②。
-```bat
-"%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" "<PLUGIN>\scripts\dcr.mjs" list
-```
-
-**④ 完全没有可用 node（连桌面端 exe 都没有）**：CLI 无法运行。可行路径：
-- 在**另一台能用的机器**上准备好本插件（最省事：把 DSH 已装好的整个 `<PLUGIN>` 连同 `node_modules` 拷来；或在那台机器上用 npm/pnpm 装好），把 `config.json`（含远端凭据/口令）拷过去，用 CLI 从云端 `materialize` 出明文 `tar.gz`，再手工把内容拷回故障机的 `~/.dsh`；
-- 或先修复/重装 DSH 桌面端（拿到 Electron exe），回到 ②。
-- 本地 blob 是**明文**（`local/store/`），若故障机本地仓库还在，也可在别的机器上按清单 `files[].p`/`h` 手工拼回（`materialize` 就是自动化这件事）。
-
-**依赖（ssh2）与"没有 npm"怎么办**（光有 node 还不够，这一节专门讲依赖）：
-
-- **CLI 硬依赖 ssh2**：`lib/transport.js` 顶层 `import ssh2 from 'ssh2'`，而 engine→transport、dcr→engine，所以**任何命令（包括纯本地的 list / restore --where local / materialize）都需要 `<PLUGIN>/node_modules/ssh2` 存在**；缺它会在 import 阶段直接崩，与是否连云端无关。
-- **通常不用你装**：DSH 安装插件时已用 pnpm 装好依赖，`node_modules/ssh2` 已在。直接用上面 ② 的 Electron-node 跑现成脚本即可，**全程不需要 npm**。
-- **DSH 不带 npm，但带 pnpm**（本机实测）：
-  - npm：dsh-runtimes 的 node 发行版被精简到只有 `node.exe`，无 `npm-cli.js`；Electron 内嵌 node 也不含 npm（`require.resolve('npm')` → MODULE_NOT_FOUND）。**别指望在裸 VM 上 `npm i`**。
-  - pnpm：在 `<DSH home>/dsh-runtimes/dsh-primary-runtime/dependencies/pnpm/bin/pnpm.mjs`（本机实测 11.28.5），可用 Electron-node 跑：
-    ```powershell
-    $env:ELECTRON_RUN_AS_NODE = "1"
-    & "<EXE>" "<DSH home>\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs" --version
-    ```
-  - 若 ssh2 缺失且能联网，用自带 pnpm 在 `<PLUGIN>` 下装生产依赖（需要网络与 registry；装完清掉 `ELECTRON_RUN_AS_NODE`）：
-    ```powershell
-    cd <PLUGIN>
-    & "<EXE>" "<DSH home>\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs" install --prod
-    ```
-- **离线 / 无 pnpm 也能救：拷贝整个插件目录（含 node_modules）**。ssh2 核心是纯 JS（依赖 `asn1`、`bcrypt-pbkdf` 均纯 JS）；可选原生加速 `cpu-features` 是 `try { require('cpu-features')() } catch {}`，缺它自动纯 JS 回退（本机就没装 cpu-features，SFTP 一直正常）。所以从一台能用的机器把整个 `<PLUGIN>`（连同 `node_modules/ssh2` 及其依赖）拷到故障机，再用 Electron-node 跑即可，**无需 npm / pnpm / 网络**。注意拷 node_modules 整体，别只拷 ssh2 而漏了 asn1 / bcrypt-pbkdf。
-- **优先级小结**：① 用 DSH 已装好的依赖直接跑（最常见，无需任何安装）→ ② 缺依赖且联网：自带 pnpm `install --prod` → ③ 离线：整机拷贝 `<PLUGIN>` + node_modules。
+> **完全离线、连 Node 都装不了**：在另一台能用的机器上装好 Node + 插件依赖，把整个 `<PLUGIN>`（含 `node_modules`）与 `config.json` 拷到故障机运行；或在那台机器上 `materialize` 出明文 tar.gz 再手工拷回 `~/.dsh`。本地 blob 是明文（`local/store/`），必要时可按清单 `files[].p`/`h` 手工拼回。
 ### 5.3 全部命令逐条（与 `scripts/dcr.mjs` 一致）
 
 通用约定：
@@ -255,7 +213,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - 每条命令开头都会打印 `数据目录：...` 与 `DSH 目录：...`，先核对这两行是不是你预期的路径。
 - 凭据与口令**全部来自 `config.json`**（`remote.*`、`encryption.passphrase`/`passphraseEnv`）；CLI 目前**没有**覆盖它们的命令行参数（见 5.5 缺口）。`encryption.passphraseEnv` 指定的环境变量优先于存储的口令。
 
-下面 `<NODE>` 代表 5.2 选定的解释器（`node`、或 `ELECTRON_RUN_AS_NODE=1 "<EXE>"`、或运行时 node.exe）。示例统一在 `<PLUGIN>` 目录下执行。
+下面示例统一用 `node`，在 `<PLUGIN>` 目录下执行（或把脚本路径写全）。
 
 #### list（默认命令）
 - **作用**：列出本地与云端快照，并显示自动备份状态。
@@ -264,7 +222,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：每行 = 快照 id、创建时间（本机时间，截到秒）、会话数、插件数、任务数、大小、标记（`auto/manual · 加密/明文 · 已上传/仅本地`）。
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs list
+  node scripts/dcr.mjs list
   ```
   真实输出（本机）：
   ```text
@@ -285,7 +243,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：打印任务 id、快照 id/文件数/大小；若上传，打印"云端：新传 N 个 blob，跳过 M"。
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs backup --no-upload
+  node scripts/dcr.mjs backup --no-upload
   ```
 
 #### verify
@@ -295,7 +253,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：打印结果 JSON（含 `verified`、`missing`、`legacyBlobs` 等）；**`missing` 非空时退出码 2**。
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs verify --id snap-20261208-220015 --where cloud
+  node scripts/dcr.mjs verify --id snap-20261208-220015 --where cloud
   ```
 
 #### restore
@@ -310,12 +268,12 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：结果 JSON 含 `restored`（写入文件数）、`failedCount`、`preRestoreSnapshot`（安全快照 id，可能为 null）、`extraneousMoved`/`extraneousTrash`、`liveSessions`、`autoRestart`/`autoRestartError`。
 - **示例**（先干跑，再真恢复）：
   ```sh
-  <NODE> scripts/dcr.mjs restore --id snap-20261208-220015 --where cloud
-  <NODE> scripts/dcr.mjs restore --id snap-20261208-220015 --where cloud --apply --yes
+  node scripts/dcr.mjs restore --id snap-20261208-220015 --where cloud
+  node scripts/dcr.mjs restore --id snap-20261208-220015 --where cloud --apply --yes
   ```
 - **安全恢复到别处（不覆盖真实 ~/.dsh）**：用 `--home` 把目标改到空目录，先检查内容：
   ```sh
-  <NODE> scripts/dcr.mjs restore --id snap-20261208-220015 --apply --yes --home "D:\restore-check"
+  node scripts/dcr.mjs restore --id snap-20261208-220015 --apply --yes --home "D:\restore-check"
   ```
   回填会写进 `D:\restore-check` 而非 `~/.dsh`（`safeJoin` 仍限制在该目录内）。确认无误后再对真实 `~/.dsh` 恢复。
 
@@ -326,8 +284,8 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：打印"检查 N 个 blob，损坏 X，已修复 Y，无法修复 Z"，并列出至多 20 条无法修复项；dry-run 末尾提示加 `--apply`。
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs repair --id snap-20261208-220015 --older-than 2026-12-04T01:35:49+08:00
-  <NODE> scripts/dcr.mjs repair --id snap-20261208-220015 --older-than 2026-12-04T01:35:49+08:00 --apply
+  node scripts/dcr.mjs repair --id snap-20261208-220015 --older-than 2026-12-04T01:35:49+08:00
+  node scripts/dcr.mjs repair --id snap-20261208-220015 --older-than 2026-12-04T01:35:49+08:00 --apply
   ```
 
 #### materialize
@@ -337,7 +295,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：打印"已导出：<路径>（<大小>，<文件数> 个文件）"。**生成物是明文，用完记得删。**
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs materialize --id snap-20261208-220015 --out "D:\snap.tar.gz"
+  node scripts/dcr.mjs materialize --id snap-20261208-220015 --out "D:\snap.tar.gz"
   ```
 
 #### logs
@@ -346,14 +304,14 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 - **输出含义**：逐行输出 `<dataDir>/logs/recover.log` 的最后 N 行。
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs logs --lines 100
+  node scripts/dcr.mjs logs --lines 100
   ```
 
 #### help
 - **作用**：打印内置帮助。`--help` 等价。
 - **示例**：
   ```sh
-  <NODE> scripts/dcr.mjs help
+  node scripts/dcr.mjs help
   ```
 - **注意**：内置帮助里 restore 的"409/--acknowledge-active"措辞过时（见上），以本节为准。
 
@@ -362,11 +320,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 前提：DSH 桌面端打不开。目标：把云端最新快照恢复回 `~/.dsh`。
 
 1. **定位插件目录 `<PLUGIN>`**（5.1）。本机例：`D:\Program\DSH-Plugin-Class\dsh-cloud-recover`。 **同时确认依赖在**：`<PLUGIN>\node_modules\ssh2` 存在（DSH 装插件时已装好）；缺它任何命令都会崩，按 5.2「依赖与没有 npm」节用自带 pnpm 或整机拷贝补齐。
-2. **选定 node 解释器 `<NODE>`**（5.2）。系统无 node 时用 Electron：
-   ```powershell
-   $env:ELECTRON_RUN_AS_NODE = "1"
-   # 之后用 & "D:\DeepSeek Harness\DeepSeek Harness.exe" 代替 <NODE>
-   ```
+2. **装好 Node.js**（5.2）：确认 `node --version` ≥ 22.19、`npm --version` 可用，且 `<PLUGIN>/node_modules/ssh2` 已在（缺则 `npm install --omit=dev`）。
 3. **确认配置在**：检查 `%USERPROFILE%\dsh-cloud-recover\config.json` 存在且含 `remote.host` 与加密口令。
    - 若 config.json 丢失/损坏：CLI 会读到空配置、连不上云端。此时**手工重建**一份最小 config.json（远端凭据 + 口令），或从备份/另一台机器拷回。最小示例（按你的真实值填）：
      ```json
@@ -378,26 +332,26 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
      放到 `%USERPROFILE%\dsh-cloud-recover\config.json`。用密钥认证则 `authMode:"key"` 并给 `keyPath`。（CLI 无凭据覆盖参数，见 5.5。）
 4. **列快照、选 id**：
    ```sh
-   <NODE> scripts/dcr.mjs list
+   node scripts/dcr.mjs list
    ```
    记下要恢复的 `snap-YYYYMMDD-HHMMSS`（时间是本机时间）。
 5. **干跑校验**（不写文件，验证口令/blob/哈希）：
    ```sh
-   <NODE> scripts/dcr.mjs verify --id <快照id> --where cloud
+   node scripts/dcr.mjs verify --id <快照id> --where cloud
    ```
    退出码 0 且 `missing` 为空才继续。若报"解密失败"：全部失败=口令错；部分失败=历史 salt，升级 ≥0.1.8 后重跑（自动回退），必要时 `repair`。
 6. **（可选）先恢复到空目录检查**：
    ```sh
-   <NODE> scripts/dcr.mjs restore --id <快照id> --apply --yes --home "D:\restore-check"
+   node scripts/dcr.mjs restore --id <快照id> --apply --yes --home "D:\restore-check"
    ```
 7. **正式恢复**（写回真实 `~/.dsh`）：
    ```sh
-   <NODE> scripts/dcr.mjs restore --id <快照id> --where cloud --apply --yes
+   node scripts/dcr.mjs restore --id <快照id> --where cloud --apply --yes
    ```
    记下结果里的 `preRestoreSnapshot` id（出问题可回退）。
 8. **重启 DSH**：apply 默认已安排自动重启（Windows）。若 `autoRestartError` 或在非 Windows 平台，**手动完全退出再启动** DSH（不是只刷新 GUI）。
 9. **抽查**：会话列表、工作区数量、插件 roster 是否回来。确认无误后再删 `pre-restore` 快照。
-10. **清理**：若用了 Electron-node，清掉 `ELECTRON_RUN_AS_NODE`；删掉 materialize 产生的明文 tar.gz（若有）。
+10. **清理**：删掉 materialize 产生的明文 tar.gz（若有）。
 
 ### 5.5 命令缺口（对照恢复所需能力）与提议
 

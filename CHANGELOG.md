@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.4] — 2026-12-08
+
+### Fixed
+
+- **CLI 跑完不退出**（`list` 之后光标卡住、要 Ctrl+C）：list / knownSalts 等会留下共享 SSH 连接，开着的 socket 与 keepalive 定时器吊住事件循环。现在 `main()` 收尾在 `.finally()` 里 `closeSharedTransport()` 并按已设退出码显式 `process.exit`（留一个 tick 让 stdout flush）。实测 `list` 3 秒退出、退出码 0。
+
+### Changed（文档）
+
+- `docs/RESTORE.md` §5.2 **取消"用 DSH 自带 Electron-node / pnpm / dsh-runtimes node"的推荐**，改为"装官方 Node.js（安装包自带 npm）+ `npm install --omit=dev`"——更省事可靠；§5.3 / §5.4 的 `<NODE>` 占位符全部换成 `node`。
+
+### 回归
+
+- 测试 54 → 56：CLI 退出 wiring 静态断言（finally + closeSharedTransport + process.exit）+ 真实 spawn `list` 确认进程在 20 秒内终止。
+
 ## [0.2.3] — 2026-12-08
 
 ### Changed（纯文档）
@@ -477,6 +491,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.2.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.0...v0.2.1
