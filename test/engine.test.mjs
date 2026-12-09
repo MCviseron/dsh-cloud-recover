@@ -805,6 +805,42 @@ test('a backup with upload runs the cloud prune step instead of crashing', async
   }
 })
 
+test('runScheduledBackup rejects when the backup job fails (not ok:true)', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup = () => {
+      engine.job = { state: 'failed', error: 'connect ENETUNREACH 模拟断网', result: null }
+      return 'job-fail'
+    }
+    await assert.rejects(() => engine.runScheduledBackup(), /ENETUNREACH/, '失败必须 reject，不能 resolve null 被记成成功')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('scheduler records ok:false on failure and ok:true with snapshot on success', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    const sched = engine.scheduler
+    engine.applyConfig({ ...config, scheduleEnabled: true, backupTime: '00:00', catchUp: true })
+    sched.state.lastRunAt = 0
+    sched.onRun = () => Promise.reject(new Error('net down'))
+    await sched.tick()
+    assert.equal(sched.state.lastResult.ok, false, '失败必须记 ok:false')
+    assert.match(sched.state.lastResult.error, /net down/)
+
+    sched.state.lastRunAt = 0
+    sched.onRun = () => Promise.resolve({ snapshot: { id: 'snap-ok' } })
+    await sched.tick()
+    assert.equal(sched.state.lastResult.ok, true)
+    assert.equal(sched.state.lastResult.snapshot, 'snap-ok')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('a job stuck with no progress is reaped so the slot frees up', async () => {
   const fixture = buildHome()
   try {

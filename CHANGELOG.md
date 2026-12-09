@@ -5,6 +5,21 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.6] — 2026-12-10
+
+### Fixed
+
+- **自动备份失败被记成成功**：`runScheduledBackup` 原先不管 job 成败都 `resolve(job.result ?? null)`；上传断网（如 12-09 22:07 的 `connect ENETUNREACH`）时 job.result 为 null，调度器 `tick` 遂记 `ok:true, snapshot:null`，失败被伪装成成功、且 catch-up 误以为当天已完成不再重试。现改为：job `failed` → reject（带 job.error）、`done` → resolve、超时/丢失 → reject；调度器据此记 `ok:false` + 错误原因。
+
+### 说明（12-09 那次失败的真相）
+
+- 本地快照 `snap-20261209-220058` **成功**（11957 文件），数据安全；失败发生在**云端上传**（22:07 网络不可达 ENETUNREACH）。
+- 因上传在写云端清单之前中断，**云端缺 12-09 这份清单**；下次成功备份会上传其 blobs（内容共享），但 12-09 清单本身仍需一次成功上传才会出现在云端。
+
+### 回归
+
+- 测试 +2：`runScheduledBackup rejects when the backup job fails`、`scheduler records ok:false on failure and ok:true with snapshot on success`。
+
 ## [0.2.5] — 2026-12-08
 
 ### Fixed
@@ -501,6 +516,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.2.6]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.2...v0.2.3
