@@ -4,6 +4,7 @@
  *
  *   dsh-cloud-recover list
  *   dsh-cloud-recover backup [--no-upload]
+ *   dsh-cloud-recover upload --id <snapshot>
  *   dsh-cloud-recover verify --id <snapshot> [--where cloud|local]
  *   dsh-cloud-recover restore --id <snapshot> --apply --yes
  *   dsh-cloud-recover repair --id <snapshot> [--apply] [--older-than <ISO 时间>]
@@ -90,6 +91,7 @@ const HELP = `dsh-cloud-recover — ~/.dsh 快照备份与恢复（DSH 未启动
 命令：
   list                         列出本地与云端快照（默认命令）
   backup [--no-upload]         立刻做一份快照，默认按配置上传云端
+  upload --id <快照>           把一份已存在的本地快照补传到云端（不新建快照）
   verify --id <快照>           从云端下载、解密并逐 blob 校验（等同侧栏"下载校验"）
   restore --id <快照> [--apply] [--yes] [--acknowledge-active]
                                默认 dry-run；--apply 会覆盖当前 DSH 状态，
@@ -149,6 +151,14 @@ async function main() {
   }
 
   if (!flags.id) throw new Error(command + ' 需要 --id <snapshot>')
+
+  if (command === 'upload') {
+    const jobId = engine.startUpload({ id: flags.id })
+    console.log('已启动补传任务 ' + jobId + '，等待完成…')
+    const result = await waitJob(engine, true)
+    console.log('\n补传：' + result?.snapshot?.id + '（新传 ' + result?.upload?.uploaded + ' 个 blob，跳过 ' + result?.upload?.skipped + '）')
+    return
+  }
 
   if (command === 'verify') {
     engine.startRestore({ id: flags.id, where: flags.where ?? 'cloud', mode: 'dry-run', verify: true })

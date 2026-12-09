@@ -11,7 +11,7 @@ import { safeJoin, snapshotId, isoLocal } from '../lib/util.js'
 import { writeTarGz } from '../lib/tar.js'
 import { LocalStore } from '../lib/store.js'
 import { Scheduler } from '../lib/scheduler.js'
-import { ensureKdfSalt, metaOf } from '../lib/archive.js'
+import { ensureKdfSalt, isRetryableUploadError, metaOf, uploadSnapshotWithRetry } from '../lib/archive.js'
 import { classifySnapshotFile } from '../lib/transport.js'
 
 test('safeJoin refuses escapes', () => {
@@ -135,6 +135,89 @@ test('the KDF salt is generated once and then reused across snapshots', () => {
   assert.equal(ensureKdfSalt(sanitise({ encryption: { kdfSalt: 'fixed-salt' } })), 'fixed-salt')
   // 生成的 salt 必须同时进 knownSalts，否则清单被清理后就解不开老 blob
   assert.deepEqual(config.encryption.knownSalts, [first])
+})
+
+function fakeUploadTransport({ failConnectTimes = 0, connectError = 'connect ENETUNREACH 1.2.3.4:22' } = {}) {
+  const state = { connectCalls: 0, uploaded: [] }
+  return {
+    state,
+    configured: true,
+    base: '/fake',
+    async connect() {
+      state.connectCalls += 1
+      if (state.connectCalls <= failConnectTimes) {
+        const e = new Error(connectError)
+        if (/ENETUNREACH/.test(connectError)) e.code = 'ENETUNREACH'
+        throw e
+      }
+    },
+    async ensureDir() {},
+    async ensureDirCached() {},
+    async bucketIndex() { return new Set() },
+    blobPath: (s) => '/fake/' + s,
+    snapshotPath: (id) => '/fake/' + id + '.json',
+    metaPath: (id) => '/fake/' + id + '.meta',
+    async upload(src, dst) { state.uploaded.push(dst); return dst },
+    async writeFile() { return true },
+    async listFullManifests() { return [] },
+    async blobShas() { return [] },
+    async unlink() { return true },
+    close() {},
+  }
+}
+
+test('only transient network errors are retryable', () => {
+  assert.equal(isRetryableUploadError(Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' })), true)
+  assert.equal(isRetryableUploadError(new Error('ECONNRESET socket hang up')), true)
+  assert.equal(isRetryableUploadError(new Error('SFTP session termination')), true)
+  assert.equal(isRetryableUploadError(new Error('解密失败：口令错误')), false)
+  assert.equal(isRetryableUploadError(new Error('All configured authentication methods failed')), false)
+})
+
+test('upload retries transient failures with backoff then succeeds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dcr-retry-'))
+  try {
+    const store = new LocalStore(dir).ensure()
+    const file = join(dir, 'f')
+    writeFileSync(file, 'hello')
+    const sha = sha256Buffer(Buffer.from('hello'))
+    store.putBlob(sha, file)
+    const manifest = { id: 'snap-r', encryption: { enabled: false }, files: [{ p: 'f', h: sha, s: 5 }] }
+    const transport = fakeUploadTransport({ failConnectTimes: 2 })
+    const sleeps = []
+    const result = await uploadSnapshotWithRetry({
+      config: { uploadRetries: 3, uploadRetryDelayMs: 1000, encryption: { passphrase: '' } },
+      store, transport, manifest, log: () => {}, sleep: async (ms) => { sleeps.push(ms) },
+    })
+    assert.equal(transport.state.connectCalls, 3, '前两次断网，第三次成功')
+    assert.deepEqual(sleeps, [1000, 2000], '指数退避 1s、2s')
+    assert.equal(result.uploaded, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('upload does not retry non-transient errors and gives up after retries', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dcr-retry2-'))
+  try {
+    const store = new LocalStore(dir).ensure()
+    const manifest = { id: 'snap-r2', encryption: { enabled: false }, files: [] }
+    const authFail = fakeUploadTransport({ failConnectTimes: 99, connectError: 'All configured authentication methods failed' })
+    await assert.rejects(
+      () => uploadSnapshotWithRetry({ config: { uploadRetries: 3, uploadRetryDelayMs: 1000 }, store, transport: authFail, manifest, log: () => {}, sleep: async () => {} }),
+      /authentication/,
+    )
+    assert.equal(authFail.state.connectCalls, 1, '认证错不重试')
+
+    const netFail = fakeUploadTransport({ failConnectTimes: 99 })
+    await assert.rejects(
+      () => uploadSnapshotWithRetry({ config: { uploadRetries: 1, uploadRetryDelayMs: 1000 }, store, transport: netFail, manifest, log: () => {}, sleep: async () => {} }),
+      /ENETUNREACH/,
+    )
+    assert.equal(netFail.state.connectCalls, 2, 'retries=1 → 共 2 次尝试后放弃')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('snapshot files are classified without producing duplicate rows', () => {

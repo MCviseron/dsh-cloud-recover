@@ -805,6 +805,56 @@ test('a backup with upload runs the cloud prune step instead of crashing', async
   }
 })
 
+test('startUpload re-uploads an existing local snapshot and marks it uploaded', async () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    engine.startBackup({ kind: 'manual', upload: false })
+    const snap = await waitJob(engine)
+    const id = snap.snapshot.id
+    assert.equal(engine.store.readManifest(id).uploaded, undefined, '起初仅本地')
+
+    const uploaded = []
+    engine.transport = () => ({
+      configured: true,
+      base: '/fake',
+      async connect() {},
+      async ensureDir() {},
+      async ensureDirCached() {},
+      async bucketIndex() { return new Set() },
+      blobPath: (s) => '/fake/' + s,
+      snapshotPath: (i) => '/fake/' + i + '.json',
+      metaPath: (i) => '/fake/' + i + '.meta',
+      async upload(src, dst) { uploaded.push(dst); return dst },
+      async writeFile() { return true },
+      async listFullManifests() { return [] },
+      async blobShas() { return [] },
+      async unlink() { return true },
+      close() {},
+    })
+    engine.startUpload({ id })
+    const result = await waitJob(engine)
+    assert.ok(uploaded.length >= 1, '必须真的上传了 blob')
+    assert.ok(result.upload, '结果带上传信息')
+    assert.ok(engine.store.readManifest(id).uploaded, '本地清单应标记为已上传')
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
+test('startUpload rejects an unknown snapshot with 404', () => {
+  const fixture = buildHome()
+  try {
+    const engine = new Engine({ paths: { home: fixture.home, configDir: fixture.dataDir, dataDir: fixture.dataDir, profile: 'desktop' }, config, log: () => {} })
+    assert.throws(
+      () => engine.startUpload({ id: 'snap-does-not-exist' }),
+      (error) => { assert.equal(error.status, 404); return true },
+    )
+  } finally {
+    rmSync(fixture.root, { recursive: true, force: true })
+  }
+})
+
 test('runScheduledBackup rejects when the backup job fails (not ok:true)', async () => {
   const fixture = buildHome()
   try {

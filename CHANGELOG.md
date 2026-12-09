@@ -5,6 +5,21 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] — 2026-12-10
+
+### Added
+
+- **上传断网自动重试**：新增 `uploadRetries`（默认 3，0–10）与 `uploadRetryDelayMs`（默认 5000，1000–120000），指数退避。仅对瞬时网络错误（ENETUNREACH/ECONNRESET/ETIMEDOUT/SFTP 中断等）重试；认证/口令错不重试。重试幂等：内容寻址跳过已传 blob、清单 .part+rename 不留半成品。`backup`（含自动备份）与补传都走它。
+- **补传已有本地快照**：`engine.startUpload` + `POST /upload { id }` + CLI `upload --id <快照>`。读本地清单 → 带重试上传缺失 blob → 写云端清单与 meta → 把本地清单标记已上传。用于"本地有、云端漏清单"的那天（如 12-09 上传断网）。本地无该快照返回 404。
+
+### Changed
+
+- `uploadSnapshot` 改用 `effectivePassphrase`（尊重 `encryption.passphraseEnv` 环境变量口令），与恢复路径一致。
+
+### 回归
+
+- 测试 58 → 63：重试分类（瞬时 vs 认证）、退避序列 1s/2s、重试耗尽放弃、认证错不重试；补传成功并标记 uploaded；未知 id 404。
+
 ## [0.2.6] — 2026-12-10
 
 ### Fixed
@@ -516,6 +531,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.3.0]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.3...v0.2.4

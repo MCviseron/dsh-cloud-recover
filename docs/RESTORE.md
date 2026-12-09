@@ -246,6 +246,16 @@ CLI 是纯 Node ESM 脚本，需要 **Node ≥ 22.19**（`package.json` 的 `eng
   node scripts/dcr.mjs backup --no-upload
   ```
 
+#### upload
+- **作用**：把一份**已存在的本地快照**补传到云端（不新建快照）。用于"本地有、云端漏清单"的那天（如上传断网导致清单没写上去）。
+- **参数**：`--id <快照>`（必填）。
+- **默认行为**：读本地清单 → 带退避重试上传缺失 blob → 写云端清单与 meta → 把本地清单标记为已上传。本地无该快照报 404。
+- **输出含义**：打印任务 id 与"补传：<id>（新传 N 个 blob，跳过 M）"。
+- **示例**：
+  ```sh
+  node scripts/dcr.mjs upload --id snap-20261209-220058
+  ```
+
 #### verify
 - **作用**：对某份快照做"下载 + 解密 + 逐 blob 校验哈希"，**不写任何文件**（等同侧栏 dry-run 完整校验）。
 - **参数**：`--id <快照>`（必填）、`--where <cloud|local>`（默认 cloud）。
@@ -375,6 +385,7 @@ CLI 是纯 Node ESM 脚本，需要 **Node ≥ 22.19**（`package.json` 的 `eng
 - **apply 会触发自动重启**（默认开，Windows）；灾难场景下若 DSH 本就起不来，重启可能失败并记 `autoRestartError`，不影响已回填的数据。
 - **云端操作需要网络与正确凭据**；本地操作（`--where local`、materialize 本地快照）不需要网络。
 - CLI 不需要控制 API 端口，也不依赖 DSH 进程——这正是它适合灾难恢复的原因。
+- **上传自动重试**：遇瞬时网络错误（ENETUNREACH/ECONNRESET/超时等）按 `uploadRetries`（默认 3）指数退避重试（`uploadRetryDelayMs` 默认 5000）；认证/口令错不重试。重试幂等：内容寻址跳过已传 blob、清单原子写不留半成品。
 
 ## 6. 恢复之后：必须重启 DSH
 

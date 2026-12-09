@@ -48,6 +48,8 @@ dsh-cloud-recover/
   localRetention: 14,            // 本地快照保留条数
   cloudRetention: 30,            // 云端保留份数的**首次/离线回退值**；服务器上有 policy.json 时以它为准（见 §5 /policy）
   uploadEnabled: true,           // 生成快照后是否上传云端
+  uploadRetries: 3,            // 上传遇瞬时网络错误的重试次数（0–10）
+  uploadRetryDelayMs: 5000,    // 首次退避毫秒（1000–120000），指数退避
   blobCacheTtlHours: 1,          // 临时 blob 缓存 TTL（小时，范围 1–720）：无本地快照引用的下载内容闲置多久后清理；旧键 blobCacheTtlMinutes 自动按 ceil(分钟/60)、最小 1 迁移
   emergencyGuard: false,         // 异常守护：只告警，不写 ~/.dsh / 不自动恢复 / 不自动删除
   restoreActiveWindowMinutes: 10,  // apply 时统计"近期写入会话数"的窗口（分钟）：只回填 liveSessions 作提示，不再拦截
@@ -193,6 +195,7 @@ snapshots/<id>.json                      # 清单（明文元数据，内容加�
 | PUT | `/config` | 部分 config | `{ ok, config }`（脱敏） |
 | GET | `/snapshots` | — | `{ ok, local:[SnapshotMeta], cloud:[SnapshotMeta], cloudError?:string }` |
 | POST | `/backup` | `{ kind?:'manual', upload?:boolean }` | `{ ok, jobId }`；已有任务时 409 |
+| POST | `/upload` | `{ id }` | `{ ok, jobId }`；补传已存在的本地快照（不新建）；本地无该快照 404 |
 | POST | `/snapshots/delete` | `{ id, where:'local'\|'cloud'\|'both' }` | `{ ok, deleted:{local,cloud} }` |
 | POST | `/restore` | `{ id, where:'local'\|'cloud', mode:'dry-run'\|'apply', confirm?:'RESTORE', passphrase?:string, acknowledgeActiveSessions?:boolean }` | `{ ok, jobId }`；`apply` 可能 507 `ENOSPC_PREFLIGHT`（见下）；结果含 `liveSessions`（近期有写入的会话数，仅提示）、`preRestoreSnapshot`（可为 `null`，取决于配置）、`extraneousMoved` / `extraneousTrash`（孤儿文件移入回收目录的数量与目录）、`autoRestart` / `autoRestartError`（恢复后自动重启的结果）；`acknowledgeActiveSessions` 已无作用，保留兼容 |
 | GET | `/job` | — | `{ ok, job:Job \| null }` |
