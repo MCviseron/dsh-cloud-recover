@@ -7,6 +7,7 @@ import { readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -25,7 +26,7 @@ test('CLI process actually terminates (spawn list with no remote)', async () => 
     // 空配置：remote.host 为空 → cloudSnapshots 提前返回，不建 SSH；
     // 但仍走 makeEngine→activeEngine→finally→process.exit 这条退出路径。
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ remote: { host: '' } }))
-    const cli = new URL('../scripts/dcr.mjs', import.meta.url).pathname.replace(/^\//, '')
+    const cli = fileURLToPath(new URL('../scripts/dcr.mjs', import.meta.url))
     const code = await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [cli, 'list', '--data-dir', dir], { stdio: 'ignore' })
       const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('CLI 未在 20 秒内退出（挂起回归）')) }, 20000)
