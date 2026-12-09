@@ -5,6 +5,24 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.2] — 2026-12-08
+
+### Changed（纯文档）
+
+- **重写 `docs/RESTORE.md` §5「路径 B：CLI」**：原来只列 3 个命令、且"参数以 --help 为准"含糊带过；现扩为完整的灾难恢复指南——
+  - 5.1 插件目录与相关文件的定位方式与分平台具体路径（含 config.json / 快照 / blob / 密钥 / 日志 / 回收目录 / 云端布局）；
+  - 5.2 用哪个 node 跑：系统 node、**DSH 桌面端自带 Electron 以 `ELECTRON_RUN_AS_NODE=1` 当 node（已实测 v24.21.0）**、dsh-runtimes 备选、完全无 node 的可行路径；
+  - 5.3 全部 8 个命令逐条（作用 / 参数与取值 / 默认行为 / 输出含义 / 可复制示例）；
+  - 5.4 从零到恢复成功的完整顺序（含 config.json 丢失时手工重建）；
+  - 5.5 命令缺口与提议（凭据覆盖 / status / delete / --no-restart 等，属功能新增，待同意）；
+  - 5.6 CLI 注意事项（--home 安全恢复、自动重启、凭据来源、退出码）。
+- 修正 §2 / §4 的省略式引用，指向 §5 的具体命令；macOS 路径按代码（homedir()/.dsh）写准。
+- 如实标注：`--acknowledge-active` 自 0.1.14 起非必需（内置 help 文本"409"措辞过时）；自动重启仅 Windows。
+
+### 回归
+
+- 纯文档改动，无代码变更；54 项测试仍全绿。
+
 ## [0.2.1] — 2026-12-08
 
 ### Fixed
@@ -445,6 +463,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.2.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.19...v0.2.0
 [0.1.19]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.18...v0.1.19

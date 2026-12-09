@@ -26,7 +26,7 @@
 | 场景 | 路径 | 入口 |
 | --- | --- | --- |
 | DSH 正常启动、GUI 可用 | 插件侧一键恢复 | 侧栏「云端备份」→ 恢复区（`POST /restore`） |
-| DSH 起不来 / GUI 打不开 / 想在裸机上恢复 | CLI | `scripts/dcr.mjs`（`list` / `materialize` / `restore`） |
+| DSH 起不来 / GUI 打不开 / 系统没装 node / 想在裸机上恢复 | CLI | `scripts/dcr.mjs`（8 个命令：`list`/`backup`/`verify`/`restore`/`repair`/`materialize`/`logs`/`help`，逐条见 §5） |
 
 两条路径用的是同一套清单与 blob 逻辑，结果一致；CLI 不需要 Host 进程，因此**恰恰适合 DSH 已经坏掉的场面**。
 
@@ -123,7 +123,11 @@ POST /materialize  { "id": "snap-...", "outPath": "<可选：输出目录>" }
     dsh-cloud-recover list      # 列出本地快照，含 kind 为 pre-restore 的那一份及其 id
     ```
 
-    然后拿这个 id 走 `materialize` / `restore`（参数以 `dsh-cloud-recover --help` 为准，实现见 `scripts/dcr.mjs`）。
+    然后拿这个 id 走 `materialize` / `restore`（完整命令、参数与无 node 环境的跑法见 §5）：
+    ```sh
+    dsh-cloud-recover materialize --id <pre-restore 的 id> --out "D:\rollback.tar.gz"
+    dsh-cloud-recover restore --id <pre-restore 的 id> --where local --apply --yes
+    ```
 
 > CLI 的 `restore --apply` 与侧栏走同一套逻辑：不做活跃会话拦截（只把近 `restoreActiveWindowMinutes` 分钟内被写过的会话数写进结果的 `liveSessions`），
 > 但**磁盘空间不足会返回 507** 并在报错里写明还缺多少；恢复完成后同样要重启 DSH。
@@ -133,29 +137,272 @@ POST /materialize  { "id": "snap-...", "outPath": "<可选：输出目录>" }
 
 同时硬约束还规定：清单里的 `files[].p` 必须被限制在 `dshHome` 之内——绝对路径和 `..` 一律拒绝。所以恢复**不会**往 `dshHome` 之外写东西。
 
-## 5. 路径 B：CLI（DSH 没起来时）
+## 5. 路径 B：CLI（DSH 打不开、甚至系统没装 node 时）
 
-CLI 与插件解耦，直接读同一个 `<dataDir>/config.json` 与本地仓库：
+CLI 与插件 Host 解耦：它直接读同一份 `config.json` 与本地仓库，自己连服务器、自己解密回填，**不需要 DSH 进程、不需要控制 API 端口（39070）可用**。这正是"桌面端打不开"时的救命路径。本节把定位、命令、参数、无 node 环境、完整顺序逐条写清，照着做即可。
 
+> 实现唯一权威：`scripts/dcr.mjs`（命令与参数）、`lib/config.js` 的 `resolvePaths`（路径）、`lib/engine.js`（行为）。本节所有路径/命令/参数均与当前代码（0.2.1）核对一致。
+
+### 5.1 插件目录与相关文件在哪
+
+**先定位插件目录。** 插件以 `link:` 或 npm 安装进某个 profile 的 `node_modules`，CLI 脚本就在其中的 `scripts/dcr.mjs`。定位方式（任选其一，按可靠性排序）：
+
+1. **从 profile 的 node_modules 找**（最通用）。profile 目录默认在 `<DSH home>/profiles/<profile>`，`<profile>` 默认 `desktop`（可被环境变量 `DSH_PROFILE` 覆盖）：
+   - Windows：`%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-cloud-recover`
+   - macOS：`~/.dsh/profiles/desktop/node_modules/dsh-cloud-recover`（代码用 `homedir()/.dsh`，macOS 即 `/Users/<用户>/.dsh`；与 Linux 同规则，无 Library/Application Support 分支）
+   - Linux：`~/.dsh/profiles/desktop/node_modules/dsh-cloud-recover`
+   - `link:` 安装时该路径是一个 junction/符号链接，指向真实源码目录。本机实测：`C:\Users\25639\.dsh\profiles\desktop\node_modules\dsh-cloud-recover` → 真实路径 `D:\Program\DSH-Plugin-Class\dsh-cloud-recover`。用 `node -e "console.log(require('fs').realpathSync('<该路径>'))"` 可解析出真实目录。
+2. **从源码仓库找**（你自己 clone 的位置）：本机为 `D:\Program\DSH-Plugin-Class\dsh-cloud-recover`。CLI 即 `<该目录>\scripts\dcr.mjs`。
+3. **npm 全局安装时**：`npm root -g` 给出全局 node_modules，插件在其下 `dsh-cloud-recover`；此时命令名 `dsh-cloud-recover` 已在 PATH（`package.json` 的 `bin`）。
+
+> 下文用 `<PLUGIN>` 代指定位到的插件目录（含 `scripts/`、`lib/`、`node_modules/`）。**CLI 必须在 `<PLUGIN>` 下运行，或把脚本路径写全**，否则 `import '../lib/...'` 与 `ssh2` 依赖解析不到。
+
+**相关文件位置**（均由 `lib/config.js` `resolvePaths` 决定，跨平台只用 `homedir()` 拼接）：
+
+| 文件/目录 | 默认位置 | 说明 |
+| --- | --- | --- |
+| DSH 数据目录（`home`） | `$DSH_HOME` 或 `~/.dsh` | 恢复写回的目标。Windows `%USERPROFILE%\.dsh`；macOS/Linux `~/.dsh` |
+| 插件配置目录（`configDir`） | `~/dsh-cloud-recover`（**固定，不随数据迁移移动**） | `config.json` 永远在这里 |
+| 配置文件 | `<configDir>/config.json` | 含远端凭据与加密口令（权限 0600）。默认 `<configDir>` = `<dataDir>` |
+| 数据目录（`dataDir`） | 默认 = `configDir`；可被 `config.dataDir` 或 `POST /datadir` 迁到别的盘 | 存放大块数据 |
+| 本地快照清单 | `<dataDir>/local/snapshots/<id>.json` | 明文，含路径与哈希 |
+| 本地 blob 仓库 | `<dataDir>/local/store/<sha前2位>/<sha256>` | **明文**、跨快照共享，别手删 |
+| SSH 密钥对 | `<dataDir>/keys/id_ed25519`（及 `.pub`） | 首次运行由 `ssh-keygen` 生成 |
+| 运行日志 | `<dataDir>/logs/recover.log` | `logs` 命令读它 |
+| 重启日志/脚本 | `<dataDir>/logs/restart.log`、`<dataDir>/restart-dsh.ps1` | 自动重启用（Windows） |
+| 调度状态 | `<dataDir>/state.json` | 上次/下次备份时间 |
+| 恢复回收目录 | `<dataDir>/restore-trash/<快照id>/` | apply 第④段移出的孤儿文件（不是删除） |
+| 导出目录 | `<dataDir>/exports/<id>.tar.gz` | `materialize` 默认输出 |
+| 云端布局 | 服务器 `<remote.root>/snapshots/<id>.json` + `.meta`、`<remote.root>/store/<ab>/<sha>.dcr`、`<remote.root>/policy.json` | `remote.root` 默认 `dsh-backups`；blob 为 AES-256-GCM 密文 |
+
+本机实测默认值：`configDir` = `dataDir` = `C:\Users\25639\dsh-cloud-recover`，`home` = `C:\Users\25639\.dsh`。
+
+> **config.json 与 dataDir 的关系（容易踩）**：Host 把 `config.json` 写在固定的 `configDir`（`~/dsh-cloud-recover`），而 CLI 默认从 `dataDir` 读配置。默认两者相同，没问题；**若你迁移过数据目录**，`config.json` 仍在 `~/dsh-cloud-recover`，CLI 不带参数时也从这里读（正确）。但如果你显式 `--data-dir <迁移后的目录>`，CLI 会去那个目录找 `config.json`（那里没有）→ 读到空配置 → 连不上云端。迁移过数据目录时，**不要**用 `--data-dir` 指向新盘来找配置；让 CLI 用默认 `configDir` 读配置，它会自动按 `config.dataDir` 定位 blob。
+
+### 5.2 用哪个 node 跑（系统没装 node 怎么办）
+
+CLI 是纯 Node ESM 脚本，需要一个 Node ≥ 22.19（`package.json` `engines`：`^22.19.0 || >=24`）。按可用性依次选：
+
+**① 系统已装 node**（最简单）：
 ```sh
-# 插件目录下
-node scripts/dcr.mjs --help      # 子命令与参数的权威说明
+cd <PLUGIN>
+node scripts/dcr.mjs list
 ```
 
-三个子命令：
+**② 系统没装 node —— 用 DSH 桌面端自带的 Electron 当 node（推荐，已实测）**：
+DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变量 `ELECTRON_RUN_AS_NODE=1` 后，该 exe 就变成一个纯 node 解释器，**无需系统安装 node、无需 dsh-runtimes**。本机实测 `ELECTRON_RUN_AS_NODE=1 "D:\DeepSeek Harness\DeepSeek Harness.exe" -e "console.log(process.version)"` 输出 `v24.21.0`，且用它跑 `scripts/dcr.mjs help`/`list` 均成功（ssh2 依赖正常解析）。
 
-| 子命令 | 作用 | 何时用 |
-| --- | --- | --- |
-| `list` | 列出可用的快照（本地、云端） | 先确认"到底有没有快照、哪一版最近" |
-| `materialize` | 把某份快照重组成明文 `tar.gz` | 只想取几个文件，或想在别的机器上手工解 |
-| `restore` | 执行恢复（写文件前先落一份 `pre-restore` 快照，id 回填到结果里） | DSH 起不来，必须命令行救回来 |
+- **Windows exe 位置**（`lib/system.js` `commonInstallPaths` 的探测顺序，命中即用）：
+  1. `D:\DeepSeek Harness\DeepSeek Harness.exe`
+  2. `C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe`
+  3. `%LOCALAPPDATA%\Programs\DeepSeek Harness\DeepSeek Harness.exe`
+  4. `%PROGRAMFILES%\DeepSeek Harness\DeepSeek Harness.exe`
+  本机实测命中第 1 个。也可在 `config.json` 的 `restartExePath` 里看你自定义的路径。
+- **调用写法**（把 `<EXE>` 换成上面命中的路径，`<PLUGIN>` 换成 5.1 定位的目录）：
+  - PowerShell：
+    ```powershell
+    $env:ELECTRON_RUN_AS_NODE = "1"
+    & "<EXE>" "<PLUGIN>\scripts\dcr.mjs" list
+    ```
+  - cmd：
+    ```bat
+    set ELECTRON_RUN_AS_NODE=1
+    "<EXE>" "<PLUGIN>\scripts\dcr.mjs" list
+    ```
+  - Git Bash / MSYS：
+    ```sh
+    ELECTRON_RUN_AS_NODE=1 "/d/DeepSeek Harness/DeepSeek Harness.exe" "/d/.../scripts/dcr.mjs" list
+    ```
+  - **跑完记得清掉变量**（否则后续普通启动会变成 node 模式）：PowerShell `Remove-Item Env:ELECTRON_RUN_AS_NODE`；cmd `set ELECTRON_RUN_AS_NODE=`。
+- **macOS / Linux 的 Electron exe 路径**：`ELECTRON_RUN_AS_NODE` 机制跨平台通用，但本机只核实了 Windows。macOS 通常在 `/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness`、Linux 取决于安装方式——**具体路径待确认**（请在该机器上找到 DSH 主程序后套用同样的 `ELECTRON_RUN_AS_NODE=1 <主程序> <PLUGIN>/scripts/dcr.mjs ...` 写法）。
 
-要点：
+**③ DSH 下载的运行时 node（备选，注意它可能在灾难时恰好缺失）**：
+`load_workspace_dependencies` 报告的 node 在 `<DSH home>/dsh-runtimes/dsh-primary-runtime/dependencies/node/bin/node.exe`（本机实测存在，v24.21.0）。**但它位于 `~/.dsh` 内部——正是你要恢复/可能已损坏的目录**，且是按需下载的运行时，全新或损坏的安装里可能没有。所以它只能当备选，不能当"无 node 环境"的可靠答案；可靠答案是 ②。
+```bat
+"%USERPROFILE%\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" "<PLUGIN>\scripts\dcr.mjs" list
+```
 
-- 具体参数（快照 id、输出路径、是否云端、口令等）以 `--help` 输出为准，实现见 `scripts/dcr.mjs`；
-- 若把包 `link:` 到某个 profile，CLI 也以 `dsh-cloud-recover` 命令名暴露（`package.json` 的 `bin`）；
-- 云端快照需要能连上服务器（凭据同样从 `config.json` 读）；
-- CLI 在 DSH 之外运行，因此**不需要**控制 API 端口可用。
+**④ 完全没有可用 node（连桌面端 exe 都没有）**：CLI 无法运行。可行路径：
+- 在**另一台有 node 的机器**上装好本插件（`npm i dsh-cloud-recover` 或 clone 源码 + `pnpm install`），把 `config.json`（含远端凭据/口令）拷过去，用 CLI 从云端 `materialize` 出明文 `tar.gz`，再手工把内容拷回故障机的 `~/.dsh`；
+- 或先修复/重装 DSH 桌面端（拿到 Electron exe），回到 ②。
+- 本地 blob 是**明文**（`local/store/`），若故障机本地仓库还在，也可在别的机器上按清单 `files[].p`/`h` 手工拼回（`materialize` 就是自动化这件事）。
+
+### 5.3 全部命令逐条（与 `scripts/dcr.mjs` 一致）
+
+通用约定：
+- 命令名是第一个位置参数；**不给命令时默认 `list`**。
+- 全局选项：`--data-dir <路径>`（覆盖数据目录，默认 `~/dsh-cloud-recover`）、`--home <路径>`（覆盖 DSH 目录，默认 `$DSH_HOME` 或 `~/.dsh`）、`--where <cloud|local>`（快照来源，verify/restore/repair 默认 `cloud`）、`--id <快照id>`、`--help`。
+- 选项解析：`--flag` 后若紧跟另一个 `--` 或无值，视为布尔 `true`；否则取其后一个 token 为值。
+- 退出码：`0` 成功；`1` 未捕获错误；`2` verify 发现缺失 blob / restore 用了 `--apply` 却没 `--yes` / 未知命令。
+- 每条命令开头都会打印 `数据目录：...` 与 `DSH 目录：...`，先核对这两行是不是你预期的路径。
+- 凭据与口令**全部来自 `config.json`**（`remote.*`、`encryption.passphrase`/`passphraseEnv`）；CLI 目前**没有**覆盖它们的命令行参数（见 5.5 缺口）。`encryption.passphraseEnv` 指定的环境变量优先于存储的口令。
+
+下面 `<NODE>` 代表 5.2 选定的解释器（`node`、或 `ELECTRON_RUN_AS_NODE=1 "<EXE>"`、或运行时 node.exe）。示例统一在 `<PLUGIN>` 目录下执行。
+
+#### list（默认命令）
+- **作用**：列出本地与云端快照，并显示自动备份状态。
+- **参数**：无专有参数（可用全局 `--data-dir`/`--home`）。
+- **默认行为**：数据目录不存在时打印"数据目录不存在，插件尚未运行过"并返回；云端不可达时打印"云端快照：不可达（原因）"，本地部分照常显示。
+- **输出含义**：每行 = 快照 id、创建时间（本机时间，截到秒）、会话数、插件数、任务数、大小、标记（`auto/manual · 加密/明文 · 已上传/仅本地`）。
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs list
+  ```
+  真实输出（本机）：
+  ```text
+  数据目录：C:\Users\25639\dsh-cloud-recover
+  DSH 目录：C:\Users\25639\.dsh
+  本地快照（3 份）
+    snap-20261208-220015  2026-12-08T22:00:31  会话 289  插件 23  任务 12  959 MB  auto · 加密 · 已上传
+    ...
+  云端快照（6 份）
+    ...
+  自动备份：每天 22:00，下次 ...
+  ```
+
+#### backup
+- **作用**：立刻做一份手动快照（等同侧栏"立即备份"）。
+- **参数**：`--no-upload`（布尔，强制不上传）。
+- **默认行为**：不带 `--no-upload` 时按 `config.uploadEnabled` 决定是否上传云端。
+- **输出含义**：打印任务 id、快照 id/文件数/大小；若上传，打印"云端：新传 N 个 blob，跳过 M"。
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs backup --no-upload
+  ```
+
+#### verify
+- **作用**：对某份快照做"下载 + 解密 + 逐 blob 校验哈希"，**不写任何文件**（等同侧栏 dry-run 完整校验）。
+- **参数**：`--id <快照>`（必填）、`--where <cloud|local>`（默认 cloud）。
+- **默认行为**：`mode=dry-run, verify=true`。
+- **输出含义**：打印结果 JSON（含 `verified`、`missing`、`legacyBlobs` 等）；**`missing` 非空时退出码 2**。
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs verify --id snap-20261208-220015 --where cloud
+  ```
+
+#### restore
+- **作用**：恢复快照。默认 dry-run（只校验不写）；`--apply` 才真正回填。
+- **参数**：`--id <快照>`（必填）、`--apply`（布尔）、`--yes`（布尔，apply 的安全确认）、`--acknowledge-active`（布尔，兼容保留）、`--where <cloud|local>`（默认 cloud）。
+- **默认行为**：
+  - 不带 `--apply` → dry-run，输出结果 JSON，不写文件。
+  - 带 `--apply` 但**不带 `--yes`** → 拒绝执行，打印提示，退出码 2。
+  - 带 `--apply --yes` → 以 `confirm='RESTORE'` 执行四段式恢复（预下载校验 → pre-restore 快照 → 本地回填 → 移出孤儿），输出结果 JSON，并打印"回填完成，请完全退出并重启 DSH。"。
+  - **活跃会话不再拦截**（0.1.14 起）：`--acknowledge-active` 现已**非必需**（保留兼容；引擎内部恒按已确认处理，只把近 `restoreActiveWindowMinutes` 分钟内被写过的会话数记进结果 `liveSessions`）。注意 `scripts/dcr.mjs` 的 `--help` 文本里"服务端会拒绝（409）"是**过时措辞**，实际不再返回 409。
+  - **自动重启**：apply 成功后按 `config.autoRestartAfterRestore`（默认开）尝试重启 DSH（Windows 机制，见 §6）；结果含 `autoRestart` 或 `autoRestartError`。不想自动重启就把该配置设 false。
+- **输出含义**：结果 JSON 含 `restored`（写入文件数）、`failedCount`、`preRestoreSnapshot`（安全快照 id，可能为 null）、`extraneousMoved`/`extraneousTrash`、`liveSessions`、`autoRestart`/`autoRestartError`。
+- **示例**（先干跑，再真恢复）：
+  ```sh
+  <NODE> scripts/dcr.mjs restore --id snap-20261208-220015 --where cloud
+  <NODE> scripts/dcr.mjs restore --id snap-20261208-220015 --where cloud --apply --yes
+  ```
+- **安全恢复到别处（不覆盖真实 ~/.dsh）**：用 `--home` 把目标改到空目录，先检查内容：
+  ```sh
+  <NODE> scripts/dcr.mjs restore --id snap-20261208-220015 --apply --yes --home "D:\restore-check"
+  ```
+  回填会写进 `D:\restore-check` 而非 `~/.dsh`（`safeJoin` 仍限制在该目录内）。确认无误后再对真实 `~/.dsh` 恢复。
+
+#### repair
+- **作用**：修复"用失传 salt 封住、已知 salt 都解不开"的云端 blob——用本机文件内容按当前密钥重新加密覆盖。
+- **参数**：`--id <快照>`（必填）、`--apply`（布尔，默认 dry-run）、`--older-than <ISO时间>`（只检查该时刻之前上传的 blob，大幅加速）、`--where`（默认 cloud）。
+- **默认行为**：dry-run 只报告不动云端；`--apply` 才覆盖。
+- **输出含义**：打印"检查 N 个 blob，损坏 X，已修复 Y，无法修复 Z"，并列出至多 20 条无法修复项；dry-run 末尾提示加 `--apply`。
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs repair --id snap-20261208-220015 --older-than 2026-12-04T01:35:49+08:00
+  <NODE> scripts/dcr.mjs repair --id snap-20261208-220015 --older-than 2026-12-04T01:35:49+08:00 --apply
+  ```
+
+#### materialize
+- **作用**：把某份快照引用的**本地** blob 重组为明文 `tar.gz`，不碰 `dshHome`。适合只取几个文件、或拿到别的机器手工解。
+- **参数**：`--id <快照>`（必填）、`--out <file.tar.gz>`（输出路径，默认 `<dataDir>/exports/<id>.tar.gz`）。
+- **默认行为**：需要本地已有全部 blob（云端快照请先 `verify`/`restore --where cloud` 把 blob 下齐，或先对本地快照操作）。
+- **输出含义**：打印"已导出：<路径>（<大小>，<文件数> 个文件）"。**生成物是明文，用完记得删。**
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs materialize --id snap-20261208-220015 --out "D:\snap.tar.gz"
+  ```
+
+#### logs
+- **作用**：打印插件运行日志尾部。
+- **参数**：`--lines <N>`（默认 200）。
+- **输出含义**：逐行输出 `<dataDir>/logs/recover.log` 的最后 N 行。
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs logs --lines 100
+  ```
+
+#### help
+- **作用**：打印内置帮助。`--help` 等价。
+- **示例**：
+  ```sh
+  <NODE> scripts/dcr.mjs help
+  ```
+- **注意**：内置帮助里 restore 的"409/--acknowledge-active"措辞过时（见上），以本节为准。
+
+### 5.4 从零到恢复成功的完整顺序
+
+前提：DSH 桌面端打不开。目标：把云端最新快照恢复回 `~/.dsh`。
+
+1. **定位插件目录 `<PLUGIN>`**（5.1）。本机例：`D:\Program\DSH-Plugin-Class\dsh-cloud-recover`。
+2. **选定 node 解释器 `<NODE>`**（5.2）。系统无 node 时用 Electron：
+   ```powershell
+   $env:ELECTRON_RUN_AS_NODE = "1"
+   # 之后用 & "D:\DeepSeek Harness\DeepSeek Harness.exe" 代替 <NODE>
+   ```
+3. **确认配置在**：检查 `%USERPROFILE%\dsh-cloud-recover\config.json` 存在且含 `remote.host` 与加密口令。
+   - 若 config.json 丢失/损坏：CLI 会读到空配置、连不上云端。此时**手工重建**一份最小 config.json（远端凭据 + 口令），或从备份/另一台机器拷回。最小示例（按你的真实值填）：
+     ```json
+     {
+       "remote": { "host": "159.75.130.207", "port": 22, "user": "root", "authMode": "password", "password": "<你的SSH密码>", "root": "dsh-backups" },
+       "encryption": { "enabled": true, "passphrase": "<你的加密口令>" }
+     }
+     ```
+     放到 `%USERPROFILE%\dsh-cloud-recover\config.json`。用密钥认证则 `authMode:"key"` 并给 `keyPath`。（CLI 无凭据覆盖参数，见 5.5。）
+4. **列快照、选 id**：
+   ```sh
+   <NODE> scripts/dcr.mjs list
+   ```
+   记下要恢复的 `snap-YYYYMMDD-HHMMSS`（时间是本机时间）。
+5. **干跑校验**（不写文件，验证口令/blob/哈希）：
+   ```sh
+   <NODE> scripts/dcr.mjs verify --id <快照id> --where cloud
+   ```
+   退出码 0 且 `missing` 为空才继续。若报"解密失败"：全部失败=口令错；部分失败=历史 salt，升级 ≥0.1.8 后重跑（自动回退），必要时 `repair`。
+6. **（可选）先恢复到空目录检查**：
+   ```sh
+   <NODE> scripts/dcr.mjs restore --id <快照id> --apply --yes --home "D:\restore-check"
+   ```
+7. **正式恢复**（写回真实 `~/.dsh`）：
+   ```sh
+   <NODE> scripts/dcr.mjs restore --id <快照id> --where cloud --apply --yes
+   ```
+   记下结果里的 `preRestoreSnapshot` id（出问题可回退）。
+8. **重启 DSH**：apply 默认已安排自动重启（Windows）。若 `autoRestartError` 或在非 Windows 平台，**手动完全退出再启动** DSH（不是只刷新 GUI）。
+9. **抽查**：会话列表、工作区数量、插件 roster 是否回来。确认无误后再删 `pre-restore` 快照。
+10. **清理**：若用了 Electron-node，清掉 `ELECTRON_RUN_AS_NODE`；删掉 materialize 产生的明文 tar.gz（若有）。
+
+### 5.5 命令缺口（对照恢复所需能力）与提议
+
+现有 8 命令覆盖了"列快照 / 校验 / 恢复 / 修复坏 blob / 导出 / 看日志"，**对"config.json 完好、只是 DSH 起不来"的常见灾难已经够用**。但对照"彻底灾难"仍有缺口，明确列出：
+
+| 缺口 | 影响 | 现状 workaround | 提议（**属功能新增，需你同意后才实现**） |
+| --- | --- | --- | --- |
+| **CLI 无法覆盖远端凭据/口令** | config.json 丢失或损坏时，CLI 读空配置 → 连不上云端、解不开密文，无法恢复 | 手工重建/拷贝 config.json（5.4 第 3 步）；口令可用 `encryption.passphraseEnv` 指定的环境变量提供 | 给 verify/restore/repair/list 加 `--host/--port/--user/--password/--key/--passphrase` 覆盖参数，或加 `config` 子命令查看/临时注入 |
+| **无 `status`/`config` 查看命令** | 命令行下看不到远端可达性、脱敏配置、重启目标 | `list` 只给调度状态；其余靠 GUI 或直接读 config.json | 加 `status` 子命令（复用 `engine.status()`，脱敏输出） |
+| **CLI 不能删除快照** | 想在命令行清理坏快照/旧快照时做不到 | 用 GUI 删除，或手工删清单文件（不推荐） | 加 `delete --id <s> --where <...>` 子命令 |
+| **restore 无 `--no-restart`** | 不想被自动重启打断时只能改 config.json | 设 `autoRestartAfterRestore:false` | 加 `--no-restart` 布尔覆盖 |
+| **自动重启仅 Windows** | mac/Linux 上 apply 后不会自动重启 | 手动重启 | 非 Windows 的重启机制（属另一功能，单列） |
+
+> 以上提议**尚未实现**。按发布纪律，补新命令属功能新增（大版本），需先经你同意。本节只如实指出缺口与方案。
+
+### 5.6 CLI 注意事项
+
+- **必须在 `<PLUGIN>` 下运行或写全脚本路径**，否则相对 import 与 ssh2 解析失败。
+- **凭据来源唯一是 config.json**（口令可经 `passphraseEnv` 环境变量）；CLI 不读 GUI 的临时输入。
+- **`--home` 会改变恢复目标**：可用于安全恢复到空目录；正式恢复务必确认 `DSH 目录：` 那行是真实 `~/.dsh`。
+- **apply 会触发自动重启**（默认开，Windows）；灾难场景下若 DSH 本就起不来，重启可能失败并记 `autoRestartError`，不影响已回填的数据。
+- **云端操作需要网络与正确凭据**；本地操作（`--where local`、materialize 本地快照）不需要网络。
+- CLI 不需要控制 API 端口，也不依赖 DSH 进程——这正是它适合灾难恢复的原因。
 
 ## 6. 恢复之后：必须重启 DSH
 
