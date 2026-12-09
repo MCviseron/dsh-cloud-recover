@@ -255,6 +255,7 @@ CLI 是纯 Node ESM 脚本，需要 **Node ≥ 22.19**（`package.json` 的 `eng
   ```sh
   node scripts/dcr.mjs upload --id snap-20261209-220058
   ```
+- **GUI 等价**：侧栏快照表里，本地「仅本地」（未上传）的快照行有「补传」按钮，走同一个 `POST /upload`；进度在概览，完成后列表自动刷新并标记已上传。
 
 #### verify
 - **作用**：对某份快照做"下载 + 解密 + 逐 blob 校验哈希"，**不写任何文件**（等同侧栏 dry-run 完整校验）。
