@@ -1,6 +1,6 @@
 {
   "name": "dsh-cloud-recover",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "DeepSeek Harness plugin — daily content-addressed snapshots of ~/.dsh (sessions, storages, plugin roster) with a manual backup button, a sidebar page (local + cloud snapshot lists, settings, one-click restore) and encrypted off-site upload to your own SSH host over SFTP.",
   "license": "Apache-2.0",
   "author": {

@@ -223,10 +223,28 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 ```
 
 **④ 完全没有可用 node（连桌面端 exe 都没有）**：CLI 无法运行。可行路径：
-- 在**另一台有 node 的机器**上装好本插件（`npm i dsh-cloud-recover` 或 clone 源码 + `pnpm install`），把 `config.json`（含远端凭据/口令）拷过去，用 CLI 从云端 `materialize` 出明文 `tar.gz`，再手工把内容拷回故障机的 `~/.dsh`；
+- 在**另一台能用的机器**上准备好本插件（最省事：把 DSH 已装好的整个 `<PLUGIN>` 连同 `node_modules` 拷来；或在那台机器上用 npm/pnpm 装好），把 `config.json`（含远端凭据/口令）拷过去，用 CLI 从云端 `materialize` 出明文 `tar.gz`，再手工把内容拷回故障机的 `~/.dsh`；
 - 或先修复/重装 DSH 桌面端（拿到 Electron exe），回到 ②。
 - 本地 blob 是**明文**（`local/store/`），若故障机本地仓库还在，也可在别的机器上按清单 `files[].p`/`h` 手工拼回（`materialize` 就是自动化这件事）。
 
+**依赖（ssh2）与"没有 npm"怎么办**（光有 node 还不够，这一节专门讲依赖）：
+
+- **CLI 硬依赖 ssh2**：`lib/transport.js` 顶层 `import ssh2 from 'ssh2'`，而 engine→transport、dcr→engine，所以**任何命令（包括纯本地的 list / restore --where local / materialize）都需要 `<PLUGIN>/node_modules/ssh2` 存在**；缺它会在 import 阶段直接崩，与是否连云端无关。
+- **通常不用你装**：DSH 安装插件时已用 pnpm 装好依赖，`node_modules/ssh2` 已在。直接用上面 ② 的 Electron-node 跑现成脚本即可，**全程不需要 npm**。
+- **DSH 不带 npm，但带 pnpm**（本机实测）：
+  - npm：dsh-runtimes 的 node 发行版被精简到只有 `node.exe`，无 `npm-cli.js`；Electron 内嵌 node 也不含 npm（`require.resolve('npm')` → MODULE_NOT_FOUND）。**别指望在裸 VM 上 `npm i`**。
+  - pnpm：在 `<DSH home>/dsh-runtimes/dsh-primary-runtime/dependencies/pnpm/bin/pnpm.mjs`（本机实测 11.28.5），可用 Electron-node 跑：
+    ```powershell
+    $env:ELECTRON_RUN_AS_NODE = "1"
+    & "<EXE>" "<DSH home>\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs" --version
+    ```
+  - 若 ssh2 缺失且能联网，用自带 pnpm 在 `<PLUGIN>` 下装生产依赖（需要网络与 registry；装完清掉 `ELECTRON_RUN_AS_NODE`）：
+    ```powershell
+    cd <PLUGIN>
+    & "<EXE>" "<DSH home>\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs" install --prod
+    ```
+- **离线 / 无 pnpm 也能救：拷贝整个插件目录（含 node_modules）**。ssh2 核心是纯 JS（依赖 `asn1`、`bcrypt-pbkdf` 均纯 JS）；可选原生加速 `cpu-features` 是 `try { require('cpu-features')() } catch {}`，缺它自动纯 JS 回退（本机就没装 cpu-features，SFTP 一直正常）。所以从一台能用的机器把整个 `<PLUGIN>`（连同 `node_modules/ssh2` 及其依赖）拷到故障机，再用 Electron-node 跑即可，**无需 npm / pnpm / 网络**。注意拷 node_modules 整体，别只拷 ssh2 而漏了 asn1 / bcrypt-pbkdf。
+- **优先级小结**：① 用 DSH 已装好的依赖直接跑（最常见，无需任何安装）→ ② 缺依赖且联网：自带 pnpm `install --prod` → ③ 离线：整机拷贝 `<PLUGIN>` + node_modules。
 ### 5.3 全部命令逐条（与 `scripts/dcr.mjs` 一致）
 
 通用约定：
@@ -343,7 +361,7 @@ DSH 桌面端是 Electron 应用，其可执行文件内嵌 Node。设环境变�
 
 前提：DSH 桌面端打不开。目标：把云端最新快照恢复回 `~/.dsh`。
 
-1. **定位插件目录 `<PLUGIN>`**（5.1）。本机例：`D:\Program\DSH-Plugin-Class\dsh-cloud-recover`。
+1. **定位插件目录 `<PLUGIN>`**（5.1）。本机例：`D:\Program\DSH-Plugin-Class\dsh-cloud-recover`。 **同时确认依赖在**：`<PLUGIN>\node_modules\ssh2` 存在（DSH 装插件时已装好）；缺它任何命令都会崩，按 5.2「依赖与没有 npm」节用自带 pnpm 或整机拷贝补齐。
 2. **选定 node 解释器 `<NODE>`**（5.2）。系统无 node 时用 Electron：
    ```powershell
    $env:ELECTRON_RUN_AS_NODE = "1"

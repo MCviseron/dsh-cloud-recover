@@ -5,6 +5,20 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.2.3] — 2026-12-08
+
+### Changed（纯文档）
+
+- `docs/RESTORE.md` §5.2 补「依赖（ssh2）与没有 npm」一节（回应"VM 没装 npm"）：
+  - CLI **硬依赖 ssh2**（transport.js 顶层 import），任何命令——含纯本地操作——都需 `node_modules/ssh2` 存在；
+  - **DSH 不带 npm，但带 pnpm**（实测 11.28.5，可经 Electron-node 跑 `install --prod`）；通常 DSH 已装好依赖，直接跑即可，无需 npm；
+  - 离线可整机拷贝 `<PLUGIN>` + node_modules（ssh2 核心纯 JS，可选原生 cpu-features 为 try/catch 回退，本机未装它仍正常）。
+- §5.4 第 1 步加依赖检查；§5.2 ④「完全无 node」回退措辞改为不假设 npm。
+
+### 回归
+
+- 纯文档改动，无代码变更；54 项测试仍全绿。
+
 ## [0.2.2] — 2026-12-08
 
 ### Changed（纯文档）
@@ -463,6 +477,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.2.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.1.19...v0.2.0
