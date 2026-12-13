@@ -1,5 +1,36 @@
 # 兼容巡检报告
 
+## 2026-12-13 轮（本轮）
+
+| | |
+|---|---|
+| 巡检日期 | 2026-12-13 |
+| 插件版本 | 0.3.1 |
+| DSH 版本 | 0.2.2-rc.5（app 与 dsh core 一致） |
+| @deepseek-ai/dsh dist-tags | latest **0.2.2-rc.5** ｜ next 0.3.0-rc.1 ｜ alpha 0.3.0-alpha.1（均预发布，不跟进） |
+| @deepseek-ai/cordis | 本机/宿主 **4.1.0** ｜ npm latest **4.2.0** ｜ next 4.2.0-alpha.4 |
+| ssh2 | 本机 **1.17.0** ｜ latest 1.17.0 |
+| 结论 | **DSH 无更新**；cordis 有新稳定版但宿主仍供 4.1.0，peer `*` 兼容、不越宿主升级；**本轮无代码改动** |
+
+### 逐项核对
+
+| 检查项 | 本机结果 | 结论 | 动作 |
+|---|---|---|---|
+| DSH 版本 | 0.2.2-rc.5 = npm latest | 无更新 | 无 |
+| cordis | 宿主供 4.1.0；npm latest 4.2.0 | peer `*` 两者皆兼容；宿主未升级前不强行升 4.2.0 | 无（待宿主升级后再核对） |
+| ssh2 | 1.17.0 = latest | 兼容 | 无 |
+| engines.node | `^22.19.0 \|\| >=24` | 满足 | 无 |
+| 侧栏槽位 | `inject("sidebar.panellist"/"main")` + `register({name,id/key,order,label:fn})`，2 处 | 形状未变 | 无 |
+| Host 生命周期 / 入口导出 | `ctx.effect` 清理、`name/apply/DEFAULT_CONFIG` 导出；entry 测试真调 apply 通过 | 未变 | 无 |
+| ssh2 API 面 | Client/sftp/fastPut/fastGet/readdir/stat/rename/unlink/readFile/writeFile 近期真实上传/补传均成功 | 形态未变 | 无 |
+| ssh-keygen | `C:\Windows\System32\OpenSSH\ssh-keygen.exe` 存在 | 满足 | 无 |
+| 路由漂移 | 代码 20 条 vs 契约 §5：**零漂移**（含 /upload、/policy、/system/restart、/job/cancel、/repair） | 一致 | 无 |
+| 测试 | 63/63 全绿 | 通过 | 无 |
+
+> 本轮按提醒边界**只做巡检+报告，未打 tag、未 npm 发布、未重启 DSH**。无需重启。
+
+## 历史：2026-12-06 轮
+
 | | |
 |---|---|
 | 巡检日期 | 2026-12-06 |
