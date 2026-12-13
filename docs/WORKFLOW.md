@@ -22,3 +22,4 @@
 - npm 发布随 tag 触发（GitHub Actions 的 trusted publishing，OIDC，无 token）。
 - GitHub Release **由 CI 自动创建**（tag → publish.yml → 校验 npm 成功 → 从 CHANGELOG 提取正文 → gh release create，已存在则跳过）；本地 gh 仅作兜底。
 - 每个已发布版本都应有对应的 GitHub Release（用 `gh` 补全）；release 正文从 `CHANGELOG.md` 对应版本段落提取，**不再放桌面文件**；历史上已放到桌面的 release 文件在发布完成后可删除。
+- **文档与版本一致**：凡随 npm 包发布的文档（README / RESTORE / CONTRACT / FAQ / COMPAT-REPORT 等）一旦改动，必须随一个 patch 版本发布，使 npm 包内 docs 与仓库 tag 保持一致；**不允许把无版本的 doc commit 留在 main**。纯内部、不进包的文件（如 AGENT.md）不受此限。
