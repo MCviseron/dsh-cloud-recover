@@ -1,6 +1,43 @@
 # 兼容巡检报告
 
-## 2026-12-13 轮（本轮）
+## 2026-12-14 轮（本轮）
+
+**DSH 已升级到 0.3.0-rc.1（桌面 exe ProductVersion 0.3.0.0），本轮为升级后的真机验证。**
+
+| | |
+|---|---|
+| 巡检日期 | 2026-12-14 |
+| 插件版本 | 0.3.2（`/status` 实测回报） |
+| DSH 版本 | **0.3.0-rc.1**（`DeepSeek Harness.exe` 的 ProductVersion = 0.3.0.0；`resources/app-update.yml` channel=stable） |
+| @deepseek-ai/dsh dist-tags | latest 0.2.2-rc.5 ｜ **next 0.3.0-rc.1（本机已装）** ｜ alpha 0.3.0-alpha.1 |
+| cordis | 0.3.0-rc.1 依赖 `~4.2.0`（0.2.2-rc.5 为 `~4.1.0`）；本插件 peer `*` 覆盖 |
+| 结论 | **兼容，无需改代码**；Host + 前端槽位 + 关键路由均通过 |
+
+### 逐项核对（升级后真机 + 源码对比）
+
+| 检查项 | 本机结果 | 结论 | 动作 |
+|---|---|---|---|
+| 插件是否加载 | `plugin_manager`：`include:cloud-recover`，`fiberPhase: active` | 加载正常 | 无 |
+| Host 路由 | `/status` 200、`/snapshots` 200、`/config` 200 | 全通 | 无 |
+| 版本回报 | `/status` 返回 `plugin.version = 0.3.2` | 正确 | 无 |
+| 调度器生命周期 | `recover.log` 今日多次「调度器已启动：每天 22:00」 | `ctx.effect` 清理+重建正常 | 无 |
+| 上一次自动备份 | 12-13 22:00 `ok:true`、`snap-20261213-220022` | 成功 | 无 |
+| 槽位 API（源码对比） | renderer 包 0.2.2 与 0.3.0 的 `inject()`×4 / `register()`×4 数量与实现一致 | 未变 | 无 |
+| `SlotComponent` 类型 | 0.3.0 改为 `ReturnType<FunctionComponent>` | 仅类型放宽（编译期），运行时无影响 | 无 |
+| `_register` 内部 | 0.3.0 额外传 `module: entryName(ctx)` | 新增可选字段，取不到即 undefined | 无 |
+| `apply(ctx, config)` | client.js 仍为两参；cordis 4.1/4.2 的 `fiber.config` 实现逐字相同 | 未变 | 无 |
+| ssh2 | 宿主 0.3.0-rc.1 未升级 ssh2；本插件仍 1.17.0 | 兼容 | 无 |
+| 代码检测 | `node --check` 全通过；`check-client` 通过（2 处槽位）；63/63 测试全绿 | 通过 | 无 |
+
+### 未完成项（需人工目视）
+
+| 检查项 | 状态 |
+|---|---|
+| 侧栏「云端备份」面板视觉确认 | **未完成**——本机浏览器自动化工具无法启动（Chrome DevTools 端口/配置冲突，属环境问题）；`/api/plugins` 需配对 token。需用户在 DSH 侧栏目视确认面板存在且能打开 |
+
+> 升级风险提示：0.3.0-rc.1 为 **rc** 版本（非稳定版）。若 DSH 自身异常，可回退 0.2.2-rc.5——本插件对两版均兼容。
+
+## 历史：2026-12-13 轮
 
 | | |
 |---|---|

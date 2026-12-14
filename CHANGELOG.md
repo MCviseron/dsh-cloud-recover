@@ -5,6 +5,22 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.3] — 2026-12-14
+
+### Changed（纯文档）
+
+- 记录 **DSH 升级至 0.3.0-rc.1 后的真机兼容验证**（无代码改动）：
+  - 插件加载正常（plugin_manager：include:cloud-recover，fiberPhase=active）；
+  - Host 路由 /status、/snapshots、/config 均 200，/status 回报 plugin.version=0.3.2；
+  - 调度器生命周期正常（ctx.effect 清理+重建），12-13 22:00 自动备份 ok:true；
+  - 源码对比确认槽位 API（inject/register/apply(ctx,config)）与 cordis 4.1→4.2 插件调用机制均未变；
+  - 63/63 测试全绿，node --check 与 check-client 通过。
+- 遗留待办：侧栏面板视觉确认需人工目视（本机浏览器自动化工具不可用）。
+
+### 回归
+
+- 纯文档，无代码变更；63 项测试全绿。
+
 ## [0.3.2] — 2026-12-13
 
 ### Changed（纯文档 / 约定）
@@ -552,6 +568,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.3.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.2.6...v0.3.0
