@@ -5,6 +5,21 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.4] — 2026-12-20
+
+### Changed（纯文档）
+
+- 2026-12-20 兼容巡检：本机 DSH 0.3.0-rc.1，上游 latest/next 已到 0.3.0-rc.4。
+  - dsh-client-ui-slots / dsh-client-ui-renderer 在 rc.1 与 rc.4 之间 lib 逐字节一致 → 槽位 API 无变化；
+  - cordis ~4.2.0→~4.2.1 包内实现一致；schemastery ~3.20.0→~3.20.1（patch，peer * 兼容）；
+  - ssh2 2.0.0 已发布（major），我们用的 fastPut/fastGet/readdir/stat/isDirectory/sftp/Client 均保留，本轮不升；
+  - 路由零漂移；63/63 测试全绿；npm pack 36 文件。
+- 无代码改动。
+
+### 回归
+
+- 纯文档，无代码变更；63 项测试全绿。
+
 ## [0.3.3] — 2026-12-14
 
 ### Changed（纯文档）
@@ -568,6 +583,7 @@
 - 硬约束：`apply` 前必落一份 `kind: 'pre-restore'` 的本地快照（内容寻址去重，几乎不占额外空间）；清单 `files[].p` 限制在 `dshHome` 内，拒绝 `..` 与绝对路径；`apply` 只覆盖清单里出现的路径，不删除多余文件。
 - 控制 API 不对外暴露；文档明确要求不要把云厂商 API 密钥粘进任何插件配置。
 
+[0.3.4]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/MCviseron/dsh-cloud-recover/compare/v0.3.0...v0.3.1

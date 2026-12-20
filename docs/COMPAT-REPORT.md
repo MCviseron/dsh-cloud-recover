@@ -1,6 +1,35 @@
 # 兼容巡检报告
 
-## 2026-12-14 轮（本轮）
+## 2026-12-20 轮（本轮）
+
+| | |
+|---|---|
+| 巡检日期 | 2026-12-20 |
+| 插件版本 | 0.3.4 |
+| 本机 DSH | **0.3.0-rc.1**（`dsh-runtimes/dsh-primary-runtime/runtime.json` 的 `desktopVersion`；exe ProductVersion 0.3.0.0） |
+| @deepseek-ai/dsh dist-tags | latest **0.3.0-rc.4** ｜ next 0.3.0-rc.4 ｜ alpha 0.3.0-alpha.1 |
+| cordis | rc.4 依赖 `~4.2.1`（rc.1 为 `~4.2.0`）；4.2.0→4.2.1 包内 js 长度一致（67771），`fiber.config`/`rawConfig`/`Reflect.apply`×10 形态一致 |
+| ssh2 | 本机 **1.17.0**；npm latest **2.0.0**（2026-12-18 发布，major） |
+| 结论 | **DSH 有更新（rc.1→rc.4，本机尚未升级）**；rc.1→rc.4 对本插件用到的 API 无影响，**无需改代码**；ssh2 2.0.0 未删除我们用的 API，本轮不升 major，仅记录 |
+
+### 逐项核对
+
+| 检查项 | 本机结果 | 结论 | 动作 |
+|---|---|---|---|
+| DSH 版本（本机 vs 上游） | 本机 0.3.0-rc.1；上游 latest=next=0.3.0-rc.4（12-17 发布，releases: rc.2 12-14 / rc.3 12-16 / rc.4 12-17） | 有更新，待用户升级 | 无代码动作；升级后复查 |
+| dsh-client-ui-slots | rc.1 与 rc.4 的 lib（js 14140、d.ts 68096 字节）逐字节一致 | 槽位 API 无变化 | 无 |
+| dsh-client-ui-renderer | rc.1 与 rc.4 的 lib 逐字节一致（inject×4、register×4） | 无变化 | 无 |
+| cordis | rc.4 需 `~4.2.1`；4.2.0 与 4.2.1 的 lib 总长均 67771，`fiber.config`/`rawConfig` 存在、`Reflect.apply`×10 | 兼容 | 无 |
+| schemastery | rc.4 需 `~3.20.1`（rc.1 为 `~3.20.0`） | patch 级，peer `*` 兼容 | 无 |
+| ssh2 2.0.0 | diff 1.17.0→2.0.0：我们用的 `fastPut`/`fastGet`/`readdir`/`stat`/`isDirectory`/`sftp`/`Client` 全部保留；新增 ML-KEM/窗口/关闭时序修复；engines 由 >=10.16 提到 >=16（我们要求 >=22.19） | 未见破坏我们用法的变更；本轮不升 major | 无（可选后续评估） |
+| 路由漂移 | 代码 20 条 vs 契约 §5：零漂移（含 /upload、/policy、/system/restart、/job/cancel、/repair） | 一致 | 无 |
+| ssh-keygen | `C:\Windows\System32\OpenSSH\ssh-keygen.exe` 存在 | 满足 | 无 |
+| 语法 / 客户端体检 | `node --check` 全过；`check-client` 通过（requires react，槽位注册 2 处） | 通过 | 无 |
+| 测试 | 63/63 全绿；`npm pack --dry-run` 36 文件 | 通过 | 无 |
+
+> 本轮为纯巡检：**无代码改动**。报告文档随 npm 包发布，按 0.3.2 起「随包文档必须随 patch 版本发布」的约定，随 0.3.4 发布以保持文档与版本一致。
+
+## 历史：2026-12-14 轮
 
 **DSH 已升级到 0.3.0-rc.1（桌面 exe ProductVersion 0.3.0.0），本轮为升级后的真机验证。**
 
