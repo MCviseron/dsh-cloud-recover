@@ -1,6 +1,34 @@
 # 兼容巡检报告
 
-## 2026-12-20 轮（本轮）
+## 2026-12-27 轮（本轮）
+
+| | |
+|---|---|
+| 巡检日期 | 2026-12-27 |
+| 插件版本 | 0.3.6 |
+| 本机 DSH | **0.3.0-rc.4**（Electron asar 读 `app.asar/package.json` 与 `dsh/package.json` 均为 0.3.0-rc.4；`dsh-runtimes/runtime.json` 的 desktopVersion 仍写 0.3.0-rc.1，是旧运行时标记，不作准） |
+| @deepseek-ai/dsh dist-tags | latest **0.3.0-rc.5**（12-23）｜ next **0.4.0-rc.1**（12-26）｜ alpha 0.4.0-alpha.3 |
+| cordis | rc.5 依赖 `~4.2.1`（与 rc.4 同）；0.4.0-rc.1 依赖 `~4.3.0` |
+| schemastery | rc.5 `~3.20.1`（同 rc.4）；0.4.0-rc.1 `~3.21.0` |
+| ssh2 | 本机 1.17.0；latest 2.0.0（与上轮一致） |
+| 结论 | DSH 有新版本可升（rc.4→rc.5；next 0.4.0-rc.1）；槽位 API 与 cordis 用法无破坏性变化，**无需改代码** |
+
+### 逐项核对
+
+| 检查项 | 本机结果 | 结论 | 动作 |
+|---|---|---|---|
+| DSH 版本 | 本机 app 0.3.0-rc.4（asar 读）；上游 latest 0.3.0-rc.5 / next 0.4.0-rc.1 | 有新版本可升，本机尚未升 | 无代码动作；升级后复检 |
+| dsh-client-ui-slots | rc.4 / rc.5 / 0.4.0-rc.1 三版 lib 的 js 与 d.ts 逐字节相同（js 14140 / dts 68096） | 槽位 API 未变 | 无 |
+| dsh-client-ui-renderer | 三版运行时 js 逐字节相同（66743；inject×4、register×4）；0.4.0-rc.1 的 registry.d.ts 仅注释改动 | 未变 | 无 |
+| cordis | rc.5 `~4.2.1`（同 rc.4）；0.4.0-rc.1 `~4.3.0` 仍含 effect/on/dispose/fiber.config/rawConfig/Reflect.apply（lib 67771→71059，新增待实机确认） | 关键 API 仍在；0.4.0 未装未证 | 升级 0.4.0 后真机复检 |
+| ssh2 | 本机 1.17.0；latest 2.0.0 | 与上轮一致，未升 | 无 |
+| 路由漂移 | 代码 20 vs 契约 20，零漂移 | 一致 | 无 |
+| ssh-keygen | `C:\Windows\System32\OpenSSH\ssh-keygen.exe` 存在 | 满足 | 无 |
+| 测试 | 66/66 绿；check-client 通过；npm pack 36 文件 | 通过 | 无 |
+
+> 本轮无代码改动。报告随 npm 包发布，按 0.3.2 起约定随 patch 0.3.6 发布以保版本一致。
+
+## 历史：2026-12-20 轮
 
 | | |
 |---|---|
